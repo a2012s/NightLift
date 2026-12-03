@@ -163,6 +163,16 @@ private struct CameraScreen: View {
                 break
             }
         }
+        // 致命故障模态告警：弹出前会话已全停并释放硬件，确认后退出 App。
+        .alert(item: $viewModel.fatalAlert) { alert in
+            Alert(
+                title: Text(L10n.text("camera.fatal.title")),
+                message: Text(alert.message),
+                dismissButton: .destructive(Text(L10n.text("camera.fatal.exit"))) {
+                    viewModel.dismissFatalAlertAndExit()
+                }
+            )
+        }
     }
 
     private var preparingOverlay: some View {

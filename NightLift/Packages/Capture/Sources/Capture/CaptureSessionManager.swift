@@ -22,6 +22,11 @@ public enum CaptureSessionState: Sendable, Equatable {
     case failed(NightError)
 }
 
+extension CaptureSessionState {
+    /// 降级原因：相机系统压力达到 shutdown，被系统强制停用硬件。
+    public static let degradedReasonPressureShutdown = "systemPressureShutdown"
+}
+
 /// 会话层向上层投递的事件。UI 与状态机在 App 层消费。
 public enum CaptureSessionEvent: Sendable {
     case interrupted(reason: String)

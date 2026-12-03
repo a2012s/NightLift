@@ -27,6 +27,10 @@
 "camera.preparing" = "相机准备中";
 "camera.thermal.suspended" = "设备温度过高，已暂停取景；降温后会自动恢复";
 "camera.degraded" = "相机暂时不可用，请稍候重试";
+"camera.fatal.title" = "相机不可用";
+"camera.fatal.message" = "相机出现异常，已停止取景并释放相机硬件。请关闭本应用后重新打开；若反复出现，请重启手机。";
+"camera.fatal.exit" = "关闭应用";
+"camera.fatal.shutdown" = "相机已被系统强制停用（温度或负载过高）。已停止取景并释放相机，请关闭本应用，待设备降温后重新打开；若仍黑屏，请重启手机。";
 "camera.retry" = "重试";
 "camera.settings" = "设置";
 "camera.grid" = "网格线";

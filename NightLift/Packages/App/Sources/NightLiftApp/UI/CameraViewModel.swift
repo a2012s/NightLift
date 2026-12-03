@@ -43,6 +43,12 @@ struct CaptureProgress: Sendable, Equatable {
     var plannedFrameCount: Int = 0
 }
 
+/// 致命相机故障的模态告警（Identifiable 供 `.alert(item:)` 使用）。
+struct FatalCameraAlert: Identifiable, Sendable {
+    let id = UUID()
+    let message: String
+}
+
 /// 拍摄页 ViewModel（TR-3.7.1 ~ TR-3.7.3）。
 ///
 /// 持有采集会话与镜头切换逻辑；异步操作统一使用 Swift Concurrency。
@@ -120,6 +126,10 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var resultError: NightError?
     @Published private(set) var isResultCopied = false
     @Published var errorMessage: String?
+    /// 致命故障模态告警；非 nil 时弹出，确认后退出 App。
+    @Published var fatalAlert: FatalCameraAlert?
+    /// 保底流程幂等标记：致命故障只进入一次，避免重复释放/弹框。
+    private var hasEnteredFatalFailure = false
 
     private var outputPhoto: OutputPhoto?
     private var resultSessionID = UUID()
@@ -568,6 +578,53 @@ final class CameraViewModel: ObservableObject {
         sessionManager.releaseSession()
     }
 
+    // MARK: - 致命故障保底
+
+    /// 会话进入不可自愈终态时调用：先停止相机一切后台活动并交还硬件，
+    /// 再弹出模态提示。顺序不可颠倒——必须先释放、再弹框，避免故障态下
+    /// 残留句柄或反复重试把系统相机一起拖垮。
+    private func enterFatalCameraFailure(message: String) {
+        guard !hasEnteredFatalFailure else { return }
+        hasEnteredFatalFailure = true
+
+        // 1. 中止进行中的采集，清掉中间结果。
+        abortActiveCapture()
+
+        // 2. 取消所有 App 层定时/滞回任务，杜绝后台再次触发启停。
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        thermalSuspendTask?.cancel()
+        thermalSuspendTask = nil
+
+        // 移除供电/电量观察者，杜绝保底后回调重新调度热暂停/降帧任务。
+        powerObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        powerObservers.removeAll()
+
+        // 3. 停止稳定性监控（不再回调、不再占用传感器）。
+        motionMonitor.stop()
+
+        // 4. 彻底释放会话：stopRunning、摘除输入输出、解锁设备、清帧源引用。
+        sessionManager.releaseSession()
+
+        // 5. 置错误态并弹出模态告警；弹框期间会话已在释放，不再有相机活动。
+        isCameraReady = false
+        cameraStatusText = nil
+        canRetrySession = false
+        errorMessage = message
+        phase = .error
+        fatalAlert = FatalCameraAlert(message: message)
+    }
+
+    /// 用户在致命告警上确认后退出 App。
+    ///
+    /// 再次确保硬件已释放。iOS 不允许应用主动终止自身进程；上架版本应改为
+    /// 提示用户手动上滑关闭，此处 `exit(0)` 仅用于自用/调试的保底退出。
+    func dismissFatalAlertAndExit() {
+        sessionManager.releaseSession()
+        fatalAlert = nil
+        exit(0)
+    }
+
     // MARK: - 连续拍摄冷却（热治理）
 
     /// 每次成功出片后计数，达到阈值强制冷却，避免连续满载采集持续加热。
@@ -641,20 +698,33 @@ final class CameraViewModel: ObservableObject {
             isCameraReady = false
             cameraStatusText = nil
             motionMonitor.stop()
-        case .degraded:
-            isCameraReady = false
-            // 可恢复降载：不跳错误页，保留页面并给出重试入口，避免用户只能杀进程。
-            cameraStatusText = L10n.text("camera.degraded")
-            canRetrySession = true
-            motionMonitor.stop()
+        case .degraded(let reason):
+            // shutdown 档位硬件已被系统强制停用：再重试会反复申请已停用的相机、
+            // 加重相机服务负担。走致命保底——先全停释放，再弹框提示关闭/降温后重开。
+            if reason == CaptureSessionState.degradedReasonPressureShutdown {
+                enterFatalCameraFailure(message: L10n.text("camera.fatal.shutdown"))
+            } else {
+                isCameraReady = false
+                // 可恢复降载：不跳错误页，保留页面并给出重试入口，避免用户只能杀进程。
+                cameraStatusText = L10n.text("camera.degraded")
+                canRetrySession = true
+                motionMonitor.stop()
+            }
         case .failed(let error):
-            isCameraReady = false
-            cameraStatusText = nil
-            errorMessage = L10n.text(error.userMessageKey)
-            canRetrySession = true
-            motionMonitor.stop()
-            if error.failureState == .error {
-                phase = .error
+            let message = L10n.text(error.userMessageKey)
+            // 不可自愈（设备不可用 / GPU 管线无法创建）走致命保底：先全停释放再弹框退出；
+            // 其余可重试/等待恢复的错误保留现有重试入口。
+            if error.recovery == .none || error.recovery == .restartApp {
+                enterFatalCameraFailure(message: message)
+            } else {
+                isCameraReady = false
+                cameraStatusText = nil
+                errorMessage = message
+                canRetrySession = true
+                motionMonitor.stop()
+                if error.failureState == .error {
+                    phase = .error
+                }
             }
         }
     }

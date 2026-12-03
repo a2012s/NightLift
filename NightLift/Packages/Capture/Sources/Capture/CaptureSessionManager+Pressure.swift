@@ -37,7 +37,7 @@ extension CaptureSessionManager {
                 )
                 self.pressureQuietUntil = quietUntil
                 self.releaseOnQueue()
-                self.setState(.degraded("systemPressureShutdown"))
+                self.setState(.degraded(CaptureSessionState.degradedReasonPressureShutdown))
             case .critical:
                 Logger.shared.warning(
                     "相机系统压力 critical，暂停采集并静默 \(Int(AppConfiguration.Thermal.pressureCooldownSeconds)) s",
