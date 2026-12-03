@@ -113,7 +113,22 @@ public final class CaptureSessionManager: @unchecked Sendable {
         for observer in observers {
             center.removeObserver(observer)
         }
-        session.stopRunning()
+        // 兜底释放：失效压力观察、摘除输入输出、解锁设备，避免句柄残留。
+        systemPressureObservation = nil
+        if session.isRunning {
+            session.stopRunning()
+        }
+        session.beginConfiguration()
+        for input in session.inputs {
+            session.removeInput(input)
+        }
+        for output in session.outputs {
+            session.removeOutput(output)
+        }
+        session.commitConfiguration()
+        if let device = currentDevice {
+            try? device.unlockForConfiguration()
+        }
     }
 
     // MARK: - 只读状态
@@ -269,6 +284,14 @@ public final class CaptureSessionManager: @unchecked Sendable {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
+        // 记录本轮已挂载的输入/输出；任一步失败时回滚，避免会话残留半成品。
+        var addedInputs: [AVCaptureDeviceInput] = []
+        var addedOutputs: [AVCaptureOutput] = []
+        func rollback() {
+            for output in addedOutputs { session.removeOutput(output) }
+            for input in addedInputs { session.removeInput(input) }
+        }
+
         // TR-3.2.1：按目标档位主动选择 format，而不是依赖 .high 的 1080p 默认。
         if session.canSetSessionPreset(.inputPriority) {
             session.sessionPreset = .inputPriority
@@ -293,20 +316,25 @@ public final class CaptureSessionManager: @unchecked Sendable {
             throw NightError.sessionStartFailed(reason: "cannotAddInput")
         }
         session.addInput(input)
+        addedInputs.append(input)
 
         videoOutput.alwaysDiscardsLateVideoFrames = true
         videoOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
         guard session.canAddOutput(videoOutput) else {
+            rollback()
             throw NightError.sessionStartFailed(reason: "cannotAddVideoOutput")
         }
         session.addOutput(videoOutput)
+        addedOutputs.append(videoOutput)
 
         guard session.canAddOutput(photoOutput) else {
+            rollback()
             throw NightError.sessionStartFailed(reason: "cannotAddPhotoOutput")
         }
         session.addOutput(photoOutput)
+        addedOutputs.append(photoOutput)
 
         currentDevice = device
         currentInput = input
@@ -600,6 +628,8 @@ public final class CaptureSessionManager: @unchecked Sendable {
 
         currentDevice = newDevice
         currentInput = newInput
+        // 新设备重新挂载系统压力观察；旧 observer 随属性覆盖自动失效。
+        observeSystemPressure(of: newDevice)
         // TR-4.8.1 第 5 步：配置块内重新探测新 format 能力。
         let capabilities = deviceCapabilities.refresh(for: newDevice)
         session.commitConfiguration()
