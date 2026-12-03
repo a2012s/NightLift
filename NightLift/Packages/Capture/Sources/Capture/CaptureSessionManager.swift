@@ -14,6 +14,11 @@ public enum CaptureSessionState: Sendable, Equatable {
     /// 应用进入后台后主动释放会话以省电（TR-3.2.10）。
     case suspended
     case stopped
+    /// 降载可恢复态：会话处于压力静默期，等待冷却后由上层/用户重试恢复。
+    ///
+    /// 与 `failed` 的区别：`failed` 是需要用户处理后重新进入的终态，
+    /// `degraded` 只是暂时静默，UI 必须给出重试入口，禁止静默黑屏。
+    case degraded(String)
     case failed(NightError)
 }
 
@@ -66,18 +71,36 @@ public final class CaptureSessionManager: @unchecked Sendable {
 
     // MARK: - 内部状态
 
-    private let sessionQueue = DispatchQueue(label: "com.nightlift.capture.session")
-    private let stateLock = NSLock()
+    let sessionQueue = DispatchQueue(label: "com.nightlift.capture.session")
+    let stateLock = NSLock()
     private var _state: CaptureSessionState = .idle
-    private var _currentCapabilities: DeviceFormatCapabilities?
+    var _currentCapabilities: DeviceFormatCapabilities?
     private var _currentLens: CameraLens = .wide
-    private var _previewFrameRateLimit: Double?
+    var _previewFrameRateLimit: Double?
 
     /// 仅在 `sessionQueue` 上访问。
-    private var currentDevice: AVCaptureDevice?
-    private var currentInput: AVCaptureDeviceInput?
-    private var isConfigured = false
-    private var isSuspended = false
+    var currentDevice: AVCaptureDevice?
+    var currentInput: AVCaptureDeviceInput?
+    var isConfigured = false
+    var isSuspended = false
+    /// 热状态 critical 时暂停会话，恢复后按重启冷却重新 startRunning。
+    var isThermalSuspended = false
+    /// 上次 startRunning 时刻（CFAbsoluteTime），用于重启限频。
+    var lastStartAt: CFAbsoluteTime = 0
+    /// 延迟重启任务，避免中断/失效后立即反复启动继续加热。
+    var pendingRestart: DispatchWorkItem?
+    /// 后台深度释放任务：后台停留过久时摘掉 input/output，把设备交还系统。
+    var backgroundReleaseWorkItem: DispatchWorkItem?
+    /// 相机系统压力 KVO 观察者，随会话释放一起失效。
+    var systemPressureObservation: NSKeyValueObservation?
+    /// 运行时错误自愈时间戳，窗口内次数用尽后进入 degraded 可恢复态。
+    var runtimeErrorTimestamps: [CFAbsoluteTime] = []
+    /// 连续启动失败次数，用于指数退避；启动成功后归零。
+    var restartBackoffAttempts = 0
+    /// 上次切换 activeFormat 的时刻，用于限制重配置频率（CFAbsoluteTime）。
+    var lastFormatSwitchAt: CFAbsoluteTime = 0
+    /// 系统压力静默截止时刻；早于该时刻不允许启动会话（CFAbsoluteTime）。
+    var pressureQuietUntil: CFAbsoluteTime = 0
 
     private var observers: [NSObjectProtocol] = []
 
@@ -147,7 +170,11 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
     }
 
-    private func releaseOnQueue() {
+    func releaseOnQueue() {
+        cancelPendingRestart()
+        backgroundReleaseWorkItem?.cancel()
+        backgroundReleaseWorkItem = nil
+        systemPressureObservation = nil
         if session.isRunning {
             session.stopRunning()
         }
@@ -168,6 +195,8 @@ public final class CaptureSessionManager: @unchecked Sendable {
         currentInput = nil
         isConfigured = false
         isSuspended = false
+        isThermalSuspended = false
+        lastStartAt = 0
 
         stateLock.lock()
         _currentCapabilities = nil
@@ -179,7 +208,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
         Logger.shared.info("相机会话已强制释放", category: "capture.session")
     }
 
-    private func warmUpOnQueue() {
+    func warmUpOnQueue() {
         guard !isConfigured else {
             startIfNeeded()
             return
@@ -190,9 +219,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
 
         do {
             let device = try configureSession()
-            if !session.isRunning {
-                session.startRunning()
-            }
+            startNowOnQueue()
             let elapsed = (CFAbsoluteTimeGetCurrent() - begin) * 1000
 
             // TR-3.2.5：预热预算 ≤1.2 s，冷启动到可拍 ≤2 s。
@@ -208,7 +235,10 @@ public final class CaptureSessionManager: @unchecked Sendable {
                 )
             }
             cacheCapabilities(for: device)
-            setState(.running)
+            // 暂停期间不做预热启动，避免把状态错误改成 running。
+            if session.isRunning {
+                setState(.running)
+            }
         } catch {
             let nightError = (error as? NightError) ?? .sessionStartFailed(reason: "\(error)")
             Logger.shared.error(
@@ -220,7 +250,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
     }
 
     /// 创建会话、配置输入输出。必须在 `sessionQueue` 上调用。
-    private func configureSession() throws -> AVCaptureDevice {
+    func configureSession() throws -> AVCaptureDevice {
         guard let device = AVCaptureDevice.default(
             .builtInWideAngleCamera,
             for: .video,
@@ -284,11 +314,12 @@ public final class CaptureSessionManager: @unchecked Sendable {
         stateLock.lock()
         _currentLens = .wide
         stateLock.unlock()
+        observeSystemPressure(of: device)
         return device
     }
 
     /// 探测并缓存当前 format 能力；失败不影响会话运行（TR-3.2.6 / TR-3.2.8）。
-    private func cacheCapabilities(for device: AVCaptureDevice) {
+    func cacheCapabilities(for device: AVCaptureDevice) {
         let capabilities = deviceCapabilities.refresh(for: device)
         stateLock.lock()
         _currentCapabilities = capabilities
@@ -296,14 +327,6 @@ public final class CaptureSessionManager: @unchecked Sendable {
 
         // 保持当前降级策略，避免切换镜头后预览帧率被重置到最高。
         applyFrameRateLimit(to: device, fps: previewFrameRateLimitValue())
-    }
-
-    private func startIfNeeded() {
-        guard isConfigured else { return }
-        if !session.isRunning {
-            session.startRunning()
-        }
-        setState(.running)
     }
 
     // MARK: - 帧源工厂（Step 7）
@@ -367,6 +390,20 @@ public final class CaptureSessionManager: @unchecked Sendable {
             return
         }
 
+        // running 状态下每次 beginConfiguration + 改 activeFormat 都会重启数据流。
+        // 热降载会在 12MP 与 24MP 之间反复切 tier，过密重配置是相机子系统进入
+        // 异常态（黑屏、设备不可用）的强诱因，因此设最小间隔并跳过过密切换。
+        let now = CFAbsoluteTimeGetCurrent()
+        let minInterval = AppConfiguration.Thermal.formatSwitchMinIntervalSeconds
+        if now - lastFormatSwitchAt < minInterval {
+            Logger.shared.info(
+                "跳过过密的 format 切换：距上次 \(Self.formatMilliseconds((now - lastFormatSwitchAt) * 1000)) ms",
+                category: "capture.session"
+            )
+            return
+        }
+        lastFormatSwitchAt = now
+
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         if session.canSetSessionPreset(.inputPriority) {
@@ -396,8 +433,8 @@ public final class CaptureSessionManager: @unchecked Sendable {
                     device.exposureMode = .continuousAutoExposure
                 }
                 if let duration = self.frameDuration(for: device, fps: fps) {
+                    self.relaxFrameRateCeiling(for: device)
                     device.activeVideoMinFrameDuration = duration
-                    device.activeVideoMaxFrameDuration = duration
                 }
             } catch {
                 Logger.shared.warning(
@@ -421,41 +458,6 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
     }
 
-    private func previewFrameRateLimitValue() -> Double? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return _previewFrameRateLimit
-    }
-
-    private func applyFrameRateLimit(to device: AVCaptureDevice, fps: Double?) {
-        guard let duration = frameDuration(for: device, fps: fps) else { return }
-        do {
-            try device.lockForConfiguration()
-            defer { device.unlockForConfiguration() }
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
-        } catch {
-            Logger.shared.warning(
-                "应用预览帧率失败：\(error.localizedDescription)",
-                category: "capture.session"
-            )
-        }
-    }
-
-    private func frameDuration(for device: AVCaptureDevice, fps: Double?) -> CMTime? {
-        let ranges = device.activeFormat.videoSupportedFrameRateRanges
-        guard let range = ranges.first else { return nil }
-        guard let fps, fps > 0 else {
-            return range.minFrameDuration
-        }
-        let requested = CMTime(
-            value: 1,
-            timescale: CMTimeScale(max(1, fps.rounded()))
-        )
-        return CMTimeMaximum(range.minFrameDuration, CMTimeMinimum(requested, range.maxFrameDuration))
-    }
-
-    /// 创建视频流帧源（12MP 首选通道，TR-3.2.1）。
     public func makeVideoFrameSource(plan: ExposurePlan) async throws -> FrameStreamController {
         try await withCheckedThrowingContinuation { continuation in
             sessionQueue.async { [weak self] in
@@ -729,23 +731,17 @@ public final class CaptureSessionManager: @unchecked Sendable {
         })
     }
 
-    private func handleRuntimeError(_ description: String) {
-        Logger.shared.error("采集会话运行时错误：\(description)", category: "capture.session")
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            if self.session.isRunning {
-                self.session.stopRunning()
-            }
-            self.setState(.failed(.sessionRuntimeError(description: description)))
-        }
-        emit(.runtimeError(description: description))
-    }
-
     private func handleInterruption(rawReason: Int?) {
         let reason = Self.interruptionReasonText(rawReason: rawReason)
         Logger.shared.warning("采集会话被中断：\(reason)", category: "capture.session")
         sessionQueue.async { [weak self] in
-            self?.setState(.interrupted)
+            guard let self else { return }
+            // 来电/锁屏/被抢占时立即停会话，避免相机继续占用与加热。
+            self.cancelPendingRestart()
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+            self.setState(.interrupted)
         }
         emit(.interrupted(reason: reason))
     }
@@ -763,41 +759,9 @@ public final class CaptureSessionManager: @unchecked Sendable {
         emit(.interruptionEnded)
     }
 
-    /// 应用进入后台时由 App 层调用（TR-3.2.9）。
-    public func handleEnterBackground() {
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            self.isSuspended = true
-            if self.session.isRunning {
-                self.session.stopRunning()
-            }
-            self.setState(.suspended)
-            Logger.shared.info("应用进入后台，释放采集会话", category: "capture.session")
-        }
-        emit(.enteredBackground)
-    }
-
-    /// 应用回到前台时由 App 层调用（TR-3.2.9 / TR-3.2.11）。
-    public func handleEnterForeground() {
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            self.isSuspended = false
-            if self.isConfigured {
-                if let device = self.currentDevice {
-                    // 回到前台后重新探测（TR-3.2.9 / TR-3.2.11）。
-                    self.cacheCapabilities(for: device)
-                }
-                self.startIfNeeded()
-            } else {
-                self.warmUpOnQueue()
-            }
-        }
-        emit(.enteredForeground)
-    }
-
     // MARK: - 状态与事件分发
 
-    private func setState(_ newState: CaptureSessionState) {
+    func setState(_ newState: CaptureSessionState) {
         stateLock.lock()
         guard _state != newState else {
             stateLock.unlock()
@@ -813,7 +777,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
     }
 
-    private func emit(_ event: CaptureSessionEvent) {
+    func emit(_ event: CaptureSessionEvent) {
         guard let callback = onEvent else { return }
         DispatchQueue.main.async {
             callback(event)

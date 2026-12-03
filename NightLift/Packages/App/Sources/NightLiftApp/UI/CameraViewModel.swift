@@ -67,7 +67,7 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 状态（TR-3.7.2）
 
-    @Published private(set) var phase: CapturePhase = .idle
+    @Published var phase: CapturePhase = .idle
     @Published private(set) var lens: CameraLens = .wide
     @Published private(set) var resolutionTier: AppConfiguration.ResolutionTier
     @Published private(set) var availableTiers: [AppConfiguration.ResolutionTier] =
@@ -119,7 +119,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var resultSaveState: ResultSaveState = .idle
     @Published private(set) var resultError: NightError?
     @Published private(set) var isResultCopied = false
-    @Published private(set) var errorMessage: String?
+    @Published var errorMessage: String?
 
     private var outputPhoto: OutputPhoto?
     private var resultSessionID = UUID()
@@ -127,7 +127,9 @@ final class CameraViewModel: ObservableObject {
     // MARK: - 相机就绪与镜头切换
 
     @Published private(set) var isCameraReady = false
-    @Published private(set) var cameraStatusText: String?
+    @Published var cameraStatusText: String?
+    /// 会话处于降载/失败态时提供重试入口，禁止只能靠杀进程恢复。
+    @Published var canRetrySession = false
     @Published private(set) var isSwitchingCamera = false
     @Published private(set) var transitionSnapshot: UIImage?
     /// 热状态 / 低电量降级约束（4.7 / 5.2.4）。
@@ -135,13 +137,26 @@ final class CameraViewModel: ObservableObject {
     /// 降级明示文案（NFR-5.2.11）。
     @Published private(set) var degradationNote: String?
     @Published private(set) var resultQualityNote: String?
+    /// 连续拍摄冷却状态（热治理）：冷却期内禁用快门并提示。
+    @Published private(set) var isCoolingDown = false
+    @Published private(set) var cooldownRemainingSeconds = 0
 
-    private var currentThermal: ThermalLevel = .nominal
+    var currentThermal: ThermalLevel = .nominal
+    /// 最近一次出片完成时刻，用于「距上次拍摄间隔」节流判定。
+    var lastCaptureCompletedAt: Date?
+    private var cooldownTracker = CaptureCooldownTracker()
+    private var cooldownTask: Task<Void, Never>?
+    /// 是否已因 critical 暂停会话，避免重复下发暂停/恢复。
+    var isThermalSessionSuspended = false
+    /// 热暂停/恢复的滞回计时任务（持续 critical 才停，回落后稳定才恢复）。
+    var thermalSuspendTask: Task<Void, Never>?
 
     /// 当前进行中的采集任务，供过热/退出时主动取消。
     private var captureTask: Task<Void, Never>?
     /// 进程终止通知观察者。
     private var terminateObserver: AnyObject?
+    /// 充电/电量通知观察者（写在 ExternalPowerState，供 Capture 层降载）。
+    var powerObservers: [AnyObject] = []
 
     private static let evCompensationKey = "nightlift.evCompensation"
     private static let resolutionTierKey = "nightlift.resolutionTier"
@@ -150,16 +165,9 @@ final class CameraViewModel: ObservableObject {
     private static let manualDurationEnabledKey = "nightlift.manualDurationEnabled"
     private static let manualDurationKey = "nightlift.manualDuration"
 
-    /// 运行时权限被撤销等异常时通知上层重新检查权限（FR-2.6.2）。
-    private let onPermissionInvalidated: @MainActor () -> Void
-
     // MARK: - 生命周期
 
-    init(
-        permissionGate: PermissionGate,
-        onPermissionInvalidated: @escaping @MainActor () -> Void = {}
-    ) {
-        self.onPermissionInvalidated = onPermissionInvalidated
+    init(permissionGate: PermissionGate) {
         self.resolutionTier = Self.storedResolutionTier()
         self.forcedTonePreset = Self.storedTonePreset()
         self.photoLibrarySaver = PhotoLibrarySaver(permissionGate: permissionGate)
@@ -189,6 +197,7 @@ final class CameraViewModel: ObservableObject {
                 self?.teardown()
             }
         }
+        startPowerMonitoring()
     }
 
     // MARK: - 控件可用性（TR-3.7.6）
@@ -197,8 +206,20 @@ final class CameraViewModel: ObservableObject {
         phase == .idle
             && isCameraReady
             && !isSwitchingCamera
+            && !isCoolingDown
             && loadPolicy.allowsNewCapture
             && capturePipeline.isReady
+    }
+
+    /// 实际出片档位：严重过热时强制 12MP，但不改写用户保存的档位选择。
+    var effectiveTier: AppConfiguration.ResolutionTier {
+        loadPolicy.forcesTwelveMP ? .twelveMP : resolutionTier
+    }
+
+    /// 连续拍摄冷却提示文案；不在冷却期时为 nil。
+    var cooldownNote: String? {
+        guard isCoolingDown else { return nil }
+        return L10n.format("capture.cooldown", cooldownRemainingSeconds)
     }
 
     /// 供设置页诊断导出使用的本次运行性能摘要。
@@ -230,9 +251,10 @@ final class CameraViewModel: ObservableObject {
         guard isControlsEnabled, phase == .idle else { return }
 
         // FR-2.5.3：快门按下前完成存储预检，不通过则停留在 idle。
+        let tier = effectiveTier
         let availableBytes = StoragePreflight.availableBytes()
         guard StoragePreflight.hasSufficientSpace(
-            for: resolutionTier,
+            for: tier,
             availableBytes: availableBytes
         ) else {
             errorMessage = L10n.text("error.storage.insufficient")
@@ -245,12 +267,13 @@ final class CameraViewModel: ObservableObject {
         shutterTapUptime = ProcessInfo.processInfo.systemUptime
 
         let request = CaptureRequest(
-            tier: resolutionTier,
+            tier: tier,
             userEV: evCompensation,
             isStable: isStable,
             lensIdentifier: lens.metadataIdentifier,
             forcedTonePreset: forcedTonePreset,
             frameCapScale: loadPolicy.frameCapScale,
+            disableNoiseReduction: loadPolicy.disablesNoiseReduction,
             manualDuration: isManualDurationEnabled ? manualDuration : nil,
             capturedAt: Date(),
             deviceModel: UIDevice.current.model,
@@ -283,6 +306,7 @@ final class CameraViewModel: ObservableObject {
                 }
                 performanceMonitor.recordMemoryPeak(bytes: Int(outcome.memoryPeakBytes))
                 recordDiagnostics(for: request, outcome: outcome)
+                recordCompletedCaptureForCooldown()
                 presentResult(
                     outcome.photo,
                     qualityNote: outcome.qualityDegradation.map { L10n.text($0.noteKey) }
@@ -341,6 +365,8 @@ final class CameraViewModel: ObservableObject {
         resultQualityNote = qualityNote
         resultSessionID = UUID()
         phase = .result
+        // TR-4.7.5：结果页停留期间不继续取景，否则用户看图时相机仍在常驻加热。
+        sessionManager.pausePreview()
     }
 
     /// 保存成片。成功后停留 1.5 s 自动返回拍摄页；失败留在结果页可重试。
@@ -390,6 +416,8 @@ final class CameraViewModel: ObservableObject {
         isResultCopied = false
         progress = CaptureProgress()
         phase = .idle
+        // 返回拍摄页：恢复取景（内部带冷却与压力静默判定）。
+        sessionManager.resumePreview()
     }
 
     /// 放弃未保存成片（手势返回 / 后台超时）。
@@ -503,6 +531,10 @@ final class CameraViewModel: ObservableObject {
     // MARK: - 生命周期（P2-8：App 层转交，Capture 不依赖 UIKit）
 
     func handleAppBackground() {
+        // 后台立即中止进行中的采集，避免相机与 GPU 在后台继续工作发热。
+        if phase == .capturing || phase == .processing {
+            abortActiveCapture()
+        }
         sessionManager.handleEnterBackground()
     }
 
@@ -527,7 +559,42 @@ final class CameraViewModel: ObservableObject {
     /// 进程终止前强制中止采集并释放相机硬件句柄。
     func teardown() {
         abortActiveCapture()
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        thermalSuspendTask?.cancel()
+        thermalSuspendTask = nil
+        powerObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        powerObservers.removeAll()
         sessionManager.releaseSession()
+    }
+
+    // MARK: - 连续拍摄冷却（热治理）
+
+    /// 每次成功出片后计数，达到阈值强制冷却，避免连续满载采集持续加热。
+    private func recordCompletedCaptureForCooldown() {
+        lastCaptureCompletedAt = Date()
+        guard cooldownTracker.recordCompletedCapture() else { return }
+        beginCooldown()
+    }
+
+    private func beginCooldown() {
+        let seconds = max(1, Int(cooldownTracker.cooldownSeconds.rounded()))
+        isCoolingDown = true
+        cooldownRemainingSeconds = seconds
+        cooldownTask?.cancel()
+        cooldownTask = Task { [weak self] in
+            for remaining in stride(from: seconds - 1, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                self?.cooldownRemainingSeconds = remaining
+            }
+            self?.isCoolingDown = false
+            self?.cooldownRemainingSeconds = 0
+        }
+        Logger.shared.warning(
+            "连续拍摄达到 \(cooldownTracker.threshold) 次，进入 \(seconds)s 冷却",
+            category: "ui"
+        )
     }
 
     // MARK: - 会话回调
@@ -563,14 +630,28 @@ final class CameraViewModel: ObservableObject {
             isCameraReady = false
             cameraStatusText = L10n.text("error.session.interrupted")
             motionMonitor.stop()
-        case .suspended, .stopped:
+        case .suspended:
+            isCameraReady = false
+            // 文案不能留空：停会话时预览就是纯黑，没有文案用户只会看到「黑屏」。
+            cameraStatusText = L10n.text(
+                isThermalSessionSuspended ? "camera.thermal.suspended" : "camera.preparing"
+            )
+            motionMonitor.stop()
+        case .stopped:
             isCameraReady = false
             cameraStatusText = nil
+            motionMonitor.stop()
+        case .degraded:
+            isCameraReady = false
+            // 可恢复降载：不跳错误页，保留页面并给出重试入口，避免用户只能杀进程。
+            cameraStatusText = L10n.text("camera.degraded")
+            canRetrySession = true
             motionMonitor.stop()
         case .failed(let error):
             isCameraReady = false
             cameraStatusText = nil
             errorMessage = L10n.text(error.userMessageKey)
+            canRetrySession = true
             motionMonitor.stop()
             if error.failureState == .error {
                 phase = .error
@@ -583,10 +664,9 @@ final class CameraViewModel: ObservableObject {
         case .interrupted(let reason):
             cameraStatusText = reason
         case .runtimeError(let description):
+            // 采集层会限频自愈；这里不再误判为权限问题，只提示恢复中。
             Logger.shared.error("会话运行时错误：\(description)", category: "ui")
-            errorMessage = L10n.text("error.session.interrupted")
-            // 运行中权限被撤销时，交由上层重新校验并切换到引导页（FR-2.6.2）。
-            onPermissionInvalidated()
+            cameraStatusText = L10n.text("camera.preparing")
         case .interruptionEnded:
             cameraStatusText = nil
         case .enteredBackground, .enteredForeground:
@@ -601,13 +681,18 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 能力与预览
 
-    private func updateLoadPolicy(thermal: ThermalLevel, lowPower: Bool) {
+    func updateLoadPolicy(thermal: ThermalLevel, lowPower: Bool) {
         let previous = currentThermal
         currentThermal = thermal
         diagnostics.recordThermal(thermal.rawValue)
         let policy = PerformanceDegradationPolicy.policy(
             thermal: thermal,
-            lowPower: lowPower
+            lowPower: lowPower,
+            // 接上「距上次拍摄间隔」：2 s 内再次触发则再削 25% 帧数预算。
+            // 该入参此前从未被传值，等于连拍节流一直是死配置。
+            secondsSinceLastCapture: lastCaptureCompletedAt.map {
+                Date().timeIntervalSince($0)
+            }
         )
         loadPolicy = policy
 
@@ -621,8 +706,15 @@ final class CameraViewModel: ObservableObject {
             abortActiveCapture()
         }
 
-        // 真正写回设备预览帧率，而不只是展示提示（TR-4.7.1）。
-        sessionManager.applyPreviewFrameRateLimit(policy.previewFPS)
+        // critical 不立即停会话：临界抖动时「一停就重启」会形成自激振荡，
+        // 既降不了温又会把相机子系统拖进异常态。改为持续 critical 达阈值才释放硬件。
+        updateThermalSuspension(shouldSuspend: !policy.allowsNewCapture)
+
+        // 真正写回设备预览帧率（TR-4.7.1）；非拍摄状态也限制在 30 fps。
+        // 充电且电量偏高时再降一档：边充边取景是升温最快的组合，等 thermalState 报警已偏晚。
+        let baseFPS = policy.previewFPS ?? AppConfiguration.Thermal.idlePreviewFPS
+        let chargingPenalty = ExternalPowerState.shared.isHighThermalLoadCondition
+        sessionManager.applyPreviewFrameRateLimit(chargingPenalty ? min(baseFPS, 20) : baseFPS)
 
         switch policy.reason {
         case .thermalFair:
@@ -645,7 +737,7 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    private static func currentThermalLevel() -> ThermalLevel {
+    static func currentThermalLevel() -> ThermalLevel {
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: return .nominal
         case .fair: return .fair

@@ -14,6 +14,8 @@ struct CaptureRequest: Sendable {
     let forcedTonePreset: TonePreset?
     /// 热状态 / 低电量下的帧数缩放（4.7 / 5.2.4）。
     let frameCapScale: Double
+    /// 热治理：严重过热时关闭降噪，省掉一层处理负载。
+    let disableNoiseReduction: Bool
     /// 手动时长（秒）；nil 表示自动时长（TR-3.3.9）。
     let manualDuration: Double?
     let capturedAt: Date
@@ -175,6 +177,15 @@ final class CapturePipeline: @unchecked Sendable {
             }
         }
 
+        // 取消/抛错时也必须释放帧源，避免 videoOutput delegate 与采集缓冲泄漏。
+        var didStopSource = false
+        defer {
+            timeoutTask.cancel()
+            if !didStopSource {
+                Task { await source.stop() }
+            }
+        }
+
         let compositionOptions = CompositionOptions(
             precision: mode == .standard ? .float16 : .uint8,
             weightScale: mode == .standard ? 1 : 1 / Float(max(1, plan.frameCount))
@@ -270,10 +281,6 @@ final class CapturePipeline: @unchecked Sendable {
                 analyzeSeconds += Date().timeIntervalSince(preAlignAnalyzeStart)
                 pipelineRejections[.sharpness, default: 0] += 1
                 processingDropped += 1
-                Logger.shared.warning(
-                    "锐度不足，丢弃当前帧（\(processingDropped)）：laplacian=\(sharpness)",
-                    category: "capture"
-                )
                 continue
             }
             analyzeSeconds += Date().timeIntervalSince(preAlignAnalyzeStart)
@@ -289,10 +296,6 @@ final class CapturePipeline: @unchecked Sendable {
                 alignSeconds += Date().timeIntervalSince(alignStart)
                 pipelineRejections[.alignment, default: 0] += 1
                 processingDropped += 1
-                Logger.shared.warning(
-                    "配准失败，丢弃当前帧（\(processingDropped)）：\(error.localizedDescription)",
-                    category: "capture"
-                )
                 continue
             }
             alignSeconds += Date().timeIntervalSince(alignStart)
@@ -312,10 +315,6 @@ final class CapturePipeline: @unchecked Sendable {
                 analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
                 pipelineRejections[.mismatch, default: 0] += 1
                 processingDropped += 1
-                Logger.shared.warning(
-                    "失配权重计算失败，丢弃当前帧（\(processingDropped)）",
-                    category: "capture"
-                )
                 continue
             }
 
@@ -341,10 +340,6 @@ final class CapturePipeline: @unchecked Sendable {
                 analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
                 pipelineRejections[.zeroWeight, default: 0] += 1
                 processingDropped += 1
-                Logger.shared.warning(
-                    "失配权重全为零，丢弃当前帧（\(processingDropped)）",
-                    category: "capture"
-                )
                 continue
             }
             analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
@@ -360,7 +355,10 @@ final class CapturePipeline: @unchecked Sendable {
             ))
             nonReferenceIndex += 1
             validFrameCount += 1
-            memorySampler.sample("frame")
+            // 热路径上每帧查 task_vm_info 开销可观，降频到每 4 帧采样。
+            if validFrameCount % 4 == 0 {
+                memorySampler.sample("frame")
+            }
 
             updateTimeoutFlag()
             if timedOut {
@@ -374,9 +372,18 @@ final class CapturePipeline: @unchecked Sendable {
             ))
         }
 
+        didStopSource = true
         await source.stop()
         timeoutTask.cancel()
         try Task.checkCancellation()
+
+        Self.logProcessingDrops(
+            dropped: processingDropped,
+            rejections: pipelineRejections,
+            valid: validFrameCount,
+            planned: plan.frameCount
+        )
+
         let mergeLoopSeconds = mergeLoopStart.map { Date().timeIntervalSince($0) } ?? 0
         let stats = source.stats
 
@@ -402,10 +409,13 @@ final class CapturePipeline: @unchecked Sendable {
 
         let enhanceStart = Date()
         // 5.1 轻量降噪：强度随 ISO 与有效帧数变化（TR-3.5.18 / TR-3.5.19）
-        let noiseStrength = NoiseStrengthCalculator.strength(
-            iso: plan.iso,
-            effectiveFrameCount: validFrameCount
-        )
+        // 热治理：严重过热时关闭降噪，省掉一层处理负载。
+        let noiseStrength = request.disableNoiseReduction
+            ? 0
+            : NoiseStrengthCalculator.strength(
+                iso: plan.iso,
+                effectiveFrameCount: validFrameCount
+            )
         let reduced: CVPixelBuffer
         if noiseStrength > 0 {
             reduced = try noiseReducer.reduce(
@@ -669,6 +679,24 @@ private extension CapturePipeline {
         return MemoryDegradationPolicy.mode(
             tier: tier,
             availableBytes: ProcessMemory.availableBytes()
+        )
+    }
+
+    /// 逐帧丢弃不落盘，结束时汇总一条，避免日志 IO 成为常态热源。
+    static func logProcessingDrops(
+        dropped: Int,
+        rejections: [FrameRejectionReason: Int],
+        valid: Int,
+        planned: Int
+    ) {
+        guard dropped > 0 else { return }
+        let summary = rejections
+            .sorted { $0.key.rawValue < $1.key.rawValue }
+            .map { "\($0.key.rawValue)=\($0.value)" }
+            .joined(separator: ",")
+        Logger.shared.warning(
+            "处理阶段丢弃 \(dropped) 帧，原因[\(summary)]，最终有效 \(valid)/\(planned)",
+            category: "capture"
         )
     }
 

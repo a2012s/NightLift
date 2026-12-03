@@ -386,6 +386,36 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         stopInternal()
     }
 
+    /// 连拍单帧质量档：多帧合成靠叠加而非单帧取胜，`.quality` 会让每帧都走满
+    /// ISP 降噪/锐化链路，是持续连拍的主要发热源；热压力下进一步降到 `.speed`。
+    private static func qualityPrioritization() -> AVCapturePhotoOutput.QualityPrioritization {
+        let info = ProcessInfo.processInfo
+        switch info.thermalState {
+        case .nominal:
+            if info.isLowPowerModeEnabled { return .speed }
+            // 边充边连拍：充电本身是热源，直接降到速度优先，避免把相机推入压力态。
+            return ExternalPowerState.shared.isHighThermalLoadCondition ? .speed : .balanced
+        default:
+            return .speed
+        }
+    }
+
+    /// 在活动格式支持的尺寸里挑一个不超过预算像素的最大值，避免设置非法尺寸。
+    private func effectiveDimensions(_ requested: CMVideoDimensions) -> CMVideoDimensions {
+        let info = ProcessInfo.processInfo
+        let needsReduction = info.thermalState != .nominal
+            || info.isLowPowerModeEnabled
+            || ExternalPowerState.shared.isHighThermalLoadCondition
+        let budget = needsReduction
+            ? AppConfiguration.Thermal.reducedFramePixelBudget
+            : Int(requested.width) * Int(requested.height)
+        let supported = device.activeFormat.supportedMaxPhotoDimensions
+        let best = supported
+            .filter { Int($0.width) * Int($0.height) <= budget }
+            .max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }
+        return best ?? requested
+    }
+
     // MARK: - 串行取帧
 
     private func captureNextIfNeeded() {
@@ -397,9 +427,11 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         }
 
         let settings = AVCapturePhotoSettings()
-        settings.photoQualityPrioritization = .quality
+        settings.photoQualityPrioritization = Self.qualityPrioritization()
         if let dimensions {
-            settings.maxPhotoDimensions = dimensions
+            // 逐帧按温度收窄单帧尺寸：24MP 满质量连拍会让 ISP 与内存带宽持续满载，
+            // 这是「持续取景 + 连拍 + 充电」叠加后把相机模块拖到不可用的直接推手。
+            settings.maxPhotoDimensions = effectiveDimensions(dimensions)
         }
         lock.unlock()
 

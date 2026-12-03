@@ -247,6 +247,42 @@ public enum AppConfiguration {
         public static let downgradeLevelsOrdered = ["fair", "serious", "critical"]
         /// 低电量模式下强制降级（5.2.4）。
         public static let forceDowngradeInLowPowerMode = true
+        /// 取景空闲时的预览帧率上限（热治理）：预览常开不再跑满 format 最高帧率。
+        public static let idlePreviewFPS: Double = 30
+        /// 连续完成拍摄达到该次数后强制冷却（热治理）。
+        public static let consecutiveCaptureThreshold: Int = 5
+        /// 连续拍摄后的强制冷却时长（s），期间禁用快门并提示。
+        public static let cooldownSeconds: Double = 8
+        /// 会话中断/失效后的最小重启间隔（s），避免反复 startRunning 继续加热。
+        public static let sessionRestartCooldownSeconds: Double = 4
+        /// 启动失败后的指数退避基线（s）：4 → 8 → 16 → 30，逐次翻倍。
+        public static let sessionRestartBackoffBaseSeconds: Double = 4
+        /// 启动退避上限（s），避免无上限拉长等待。
+        public static let sessionRestartBackoffMaxSeconds: Double = 30
+        /// `critical` 持续该时长后才释放会话硬件（s）。
+        ///
+        /// 临界抖动时若一进入 critical 就 stopRunning，会话会在 critical ↔ serious
+        /// 之间反复启停，既降不了温又会把相机子系统拖入异常态。
+        public static let criticalSuspendDelaySeconds: Double = 20
+        /// 热状态回落后需要稳定保持的时长（s），早于该时长不恢复会话（滞回）。
+        public static let thermalRecoveryStableSeconds: Double = 10
+        /// 释放会话硬件后的最小恢复间隔（s）。
+        public static let criticalRecoveryCooldownSeconds: Double = 20
+        /// 系统压力（videoDeviceNotAvailableDueToSystemPressure）后的静默期（s）。
+        public static let pressureCooldownSeconds: Double = 30
+        /// 两次 activeFormat 切换之间的最小间隔（s），防止过密重配置拖崩相机。
+        public static let formatSwitchMinIntervalSeconds: Double = 1.5
+        /// 热压力下单帧采集的像素预算（≈12MP），降低 ISP 与内存带宽负载。
+        public static let reducedFramePixelBudget: Int = 12_000_000
+        /// 后台停留超过该时长（s）后彻底摘除 input/output，把相机硬件交还系统。
+        ///
+        /// 只停 `startRunning` 仍保留会话所有权；App 被长时间挂起时残留占用会让
+        /// 系统相机也拿不到设备，表现为黑屏且必须重启设备才能恢复。
+        public static let backgroundReleaseDelaySeconds: Double = 20
+        /// 60 s 内允许的运行时错误自愈次数，超过后进入 degraded 可恢复态。
+        public static let runtimeErrorRecoveryLimit: Int = 2
+        /// 运行时错误自愈的统计窗口（s）。
+        public static let runtimeErrorWindowSeconds: Double = 60
     }
 
     // MARK: - 诊断（5.3）

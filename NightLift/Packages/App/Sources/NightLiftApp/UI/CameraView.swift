@@ -11,9 +11,7 @@ struct CameraView: View {
         Group {
             switch permissions.cameraPermission {
             case .authorized:
-                CameraScreen(permissionGate: permissions) {
-                    permissions.refresh()
-                }
+                CameraScreen(permissionGate: permissions)
             case .denied, .restricted:
                 PermissionGuideView(
                     onOpenSettings: { SystemSettings.open() },
@@ -55,12 +53,9 @@ private struct CameraScreen: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
 
-    init(permissionGate: PermissionGate, onPermissionInvalidated: @escaping @MainActor () -> Void) {
+    init(permissionGate: PermissionGate) {
         _viewModel = StateObject(
-            wrappedValue: CameraViewModel(
-                permissionGate: permissionGate,
-                onPermissionInvalidated: onPermissionInvalidated
-            )
+            wrappedValue: CameraViewModel(permissionGate: permissionGate)
         )
     }
 
@@ -108,6 +103,16 @@ private struct CameraScreen: View {
                 if let message = viewModel.errorMessage {
                     errorBanner(message)
                         .padding(.bottom, 12)
+                }
+                if let note = viewModel.cooldownNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(Color("WarmGold"))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(contrast == .increased ? 0.8 : 0.45)))
+                        .padding(.bottom, 8)
                 }
                 if let note = viewModel.degradationNote {
                     Text(note)
@@ -162,11 +167,30 @@ private struct CameraScreen: View {
 
     private var preparingOverlay: some View {
         VStack(spacing: 12) {
-            ProgressView()
-                .tint(Color("WarmGold"))
-            Text(viewModel.cameraStatusText ?? L10n.text("camera.preparing"))
-                .font(.footnote)
-                .foregroundStyle(Color("MistGray"))
+            if viewModel.canRetrySession {
+                // 降载/失败态：不能只转圈，否则用户看到的就是「永远在准备」的黑屏。
+                Text(viewModel.cameraStatusText ?? L10n.text("camera.degraded"))
+                    .font(.footnote)
+                    .foregroundStyle(Color("MistGray"))
+                    .multilineTextAlignment(.center)
+                Button {
+                    viewModel.retrySession()
+                } label: {
+                    Text(L10n.text("camera.retry"))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color("Midnight"))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color("WarmGold")))
+                }
+                .buttonStyle(.plain)
+            } else {
+                ProgressView()
+                    .tint(Color("WarmGold"))
+                Text(viewModel.cameraStatusText ?? L10n.text("camera.preparing"))
+                    .font(.footnote)
+                    .foregroundStyle(Color("MistGray"))
+            }
         }
         .padding(20)
         .background(

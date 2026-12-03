@@ -25,6 +25,9 @@
 /* 拍摄页（Step 4） */
 
 "camera.preparing" = "相机准备中";
+"camera.thermal.suspended" = "设备温度过高，已暂停取景；降温后会自动恢复";
+"camera.degraded" = "相机暂时不可用，请稍候重试";
+"camera.retry" = "重试";
 "camera.settings" = "设置";
 "camera.grid" = "网格线";
 "camera.flip" = "切换前后置";
@@ -62,6 +65,7 @@
 "capture.thermal.serious" = "设备较热，画面帧数已减少";
 "capture.thermal.critical" = "设备过热，请等待降温";
 "capture.lowPower" = "低电量模式已开启，已降低帧数与画质";
+"capture.cooldown" = "连续拍摄较多，请冷却 %d 秒";
 "capture.progress.frames" = "已合并 %d/%d 帧";
 "capture.progress.seconds" = "%.1f / %.1f 秒";
 "capture.progress.title" = "拍摄进度";

@@ -77,6 +77,9 @@ public final class MetalCompositionService: CompositionServicing, @unchecked Sen
     private let normalizePipeline16: MTLRenderPipelineState
     private let normalizePipeline8: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
+    /// 复用同尺寸权重纹理，避免每帧新建 MTLTexture（热路径对象分配）。
+    private let weightTextureLock = NSLock()
+    private var cachedWeightTexture: MTLTexture?
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
         guard let device else {
@@ -403,16 +406,28 @@ public final class MetalCompositionService: CompositionServicing, @unchecked Sen
             values = [Float](repeating: 1, count: gridWidth * gridHeight)
         }
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r32Float,
-            width: gridWidth,
-            height: gridHeight,
-            mipmapped: false
-        )
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw NightError.outOfMemory(stage: "weightTexture")
+        weightTextureLock.lock()
+        defer { weightTextureLock.unlock() }
+
+        let texture: MTLTexture
+        if let cached = cachedWeightTexture,
+           cached.width == gridWidth,
+           cached.height == gridHeight {
+            texture = cached
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .r32Float,
+                width: gridWidth,
+                height: gridHeight,
+                mipmapped: false
+            )
+            descriptor.usage = .shaderRead
+            descriptor.storageMode = .shared
+            guard let created = device.makeTexture(descriptor: descriptor) else {
+                throw NightError.outOfMemory(stage: "weightTexture")
+            }
+            cachedWeightTexture = created
+            texture = created
         }
 
         values.withUnsafeBytes { bytes in
