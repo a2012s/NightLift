@@ -115,17 +115,24 @@ AIGC:
 3. M0 报告出来冻结 D-1/D-2/D-3，PRD 升 v1.4 并标「已冻结」
 4. 按 PRD 第七节 Step 1 起开工
 
-## 六、本机开发环境实测（2026-12-03）
+## 六、本机开发环境（2026-12-03 已配置并验证）
 
-| 项 | 结果 | 影响 |
-|---|---|---|
-| Xcode | 27.2（27B52） | 可编译 |
-| iOS SDK | iOS 27.2（iphoneos / iphonesimulator） | 部署目标 26.0 可编 |
-| Swift | 6.4.2 | — |
-| 模拟器 runtime | **仅 iOS 18.2** | 部署目标 26.0 的产物装不进模拟器，UI 只能靠真机调试 |
-| 代码签名 | 无可用身份（ad-hoc） | 能 build，装机需真机 + 免费描述文件 |
+| 项 | 状态 |
+|---|---|
+| Xcode | 27.2（27B52）；`xcode-select` 指向 `/Applications/Xcode.app/Contents/Developer`；许可已同意、首次启动已完成 |
+| iOS SDK | iOS 27.2（iphoneos / iphonesimulator） |
+| Swift | 6.4.2 |
+| 模拟器 runtime | **iOS 18.2 + iOS 27.2（本次补装，8.32GB）**；iOS 27.2 下可用 iPhone 18 Pro / 18 Pro Max / 17e 等 |
+| 工具链验证 | `swiftc -target arm64-apple-ios26.0-simulator` 与 `arm64-apple-ios26.0` 双目标 typecheck 通过（SwiftUI / AVFoundation / CoreImage / Vision / Metal 全部可解析） |
+| 模拟器实跑 | iPhone 18 Pro（iOS 27.2）启动成功，验证后已关机 |
+| 辅助工具 | xcbeautify 3.2.1 / swiftlint 0.65.1 / swift-format 604.0.0（位于 `/opt/homebrew/bin`，需 export PATH） |
+| 版本控制 | 已 `git init`（分支 main），54 个文件入库；`.gitignore` 覆盖 Xcode / SPM / temp / output；本地身份 jie <wjj99@qq.com> |
+| 代码签名 | **0 个签名身份**、无描述文件 → 见下方待办 |
+| 真机 | 历史配对过 `iPhonejie`（iPhone 15，iPhone15,4），当前未连接 |
 
-**结论**：M1 之后所有验收（冷启动、format 枚举、内存、发热、画质）必须在 iPhone 真机上跑；本机只能保证编译通过与代码审阅。
+**唯一仍需手动的一步**：真机装机需要在 Xcode → Settings → Accounts 登录 Apple ID（免费个人团队即可），之后首次运行自动生成描述文件。账号密码类凭据不由 Agent 代填。
+
+**结论**：编译与模拟器验证已完全就绪；真机相关验收（冷启动、format 枚举、内存、发热、画质）仍需 iPhone 实机，且该机 iOS 需 ≥26.0。
 
 ## 七、已落盘的骨架代码（Step 1 部分，未组 Xcode 工程）
 
