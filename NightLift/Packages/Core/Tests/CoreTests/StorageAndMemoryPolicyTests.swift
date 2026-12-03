@@ -49,4 +49,12 @@ final class StorageAndMemoryPolicyTests: XCTestCase {
         XCTAssertEqual(MemoryDegradationPolicy.qualityDegradation(for: .segmented), .segmented)
         XCTAssertEqual(MemoryDegradationPolicy.qualityDegradation(for: .fallback12MP), .twelveMP)
     }
+
+    /// 2.5.2：有效帧 1–2 时必须向用户明示环境过暗。
+    func testInsufficientFramesHasVisibleNote() {
+        XCTAssertEqual(
+            QualityDegradation.insufficientFrames.noteKey,
+            "quality.insufficientFrames"
+        )
+    }
 }

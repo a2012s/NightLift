@@ -19,6 +19,7 @@
 
 "quality.segmented" = "已启用分段合成，画质略有下降";
 "quality.twelveMP" = "内存不足，已回退 12MP 并上采样";
+"quality.insufficientFrames" = "环境过暗，建议重拍或保持手机稳定";
 
 /* 拍摄页（Step 4） */
 
@@ -138,7 +139,7 @@
 "diagnostics.report.permissions" = "权限拒绝：%@";
 "diagnostics.report.thermal" = "热状态分布：%@";
 "diagnostics.report.sessions" = "最近拍摄：";
-"diagnostics.report.session.line" = "%@ %@ 合并 %d/%d，拒绝 %d，跳过 %d，模式 %@";
+"diagnostics.report.session.line" = "%@ %@ 合并 %d/%d，拒绝 %d，跳过 %d，处理丢弃 %d，模式 %@";
 "diagnostics.report.performance" = "性能：%@";
 "diagnostics.report.logs" = "最近日志：";
 "diagnostics.report.metrics" = "MetricKit 本机文件：%d 个";

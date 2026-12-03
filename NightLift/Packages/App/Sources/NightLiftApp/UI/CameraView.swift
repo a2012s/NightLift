@@ -53,6 +53,7 @@ struct CameraView: View {
 private struct CameraScreen: View {
     @StateObject private var viewModel: CameraViewModel
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.scenePhase) private var scenePhase
 
     init(permissionGate: PermissionGate, onPermissionInvalidated: @escaping @MainActor () -> Void) {
         _viewModel = StateObject(
@@ -141,10 +142,21 @@ private struct CameraScreen: View {
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $viewModel.isSettingsPresented) {
-            SettingsSheet(viewModel: viewModel)
+            SettingsView(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.isDurationPickerPresented) {
             DurationPickerSheet(viewModel: viewModel)
+        }
+        // P2-8：App 生命周期事件由 App 层转交，Capture 包不依赖 UIKit。
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                viewModel.handleAppBackground()
+            case .active:
+                viewModel.handleAppForeground()
+            default:
+                break
+            }
         }
     }
 

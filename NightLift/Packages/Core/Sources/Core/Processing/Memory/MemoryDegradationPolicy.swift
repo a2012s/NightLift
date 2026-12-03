@@ -12,15 +12,18 @@ public enum CompositionMode: String, Sendable, Equatable {
     case fallback12MP
 }
 
-/// 需要向用户明示的画质降级（TR-4.5.2 第 2、3 步）。
+/// 需要向用户明示的画质降级（TR-4.5.2 第 2、3 步 / 2.5.2 结果级兜底）。
 public enum QualityDegradation: String, Sendable, Equatable {
     case segmented
     case twelveMP
+    /// 有效帧 1–2，环境过暗（2.5.2）。
+    case insufficientFrames
 
     public var noteKey: String {
         switch self {
         case .segmented: return "quality.segmented"
         case .twelveMP: return "quality.twelveMP"
+        case .insufficientFrames: return "quality.insufficientFrames"
         }
     }
 }

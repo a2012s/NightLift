@@ -43,10 +43,13 @@ struct CaptureOutcome: @unchecked Sendable {
     let channel: String
     let compositionMode: String
     let stageMilliseconds: [String: Int]
+    /// 处理阶段丢弃的帧数（P1-5）。
+    let processingDropped: Int
 }
 
 /// 端到端采集编排：计划 → 帧源 → 配准 → 合成 → 增强 → 输出。
 ///
+/// 采集与合成在同一循环内完成：只常驻参考帧与当前帧，不再缓存全部帧（P0-1）。
 /// 不依赖 UI；CPU/GPU 工作在任何调用线程执行，ViewModel 负责进度回调切主线程。
 final class CapturePipeline: @unchecked Sendable {
 
@@ -61,22 +64,44 @@ final class CapturePipeline: @unchecked Sendable {
     private let pixelBufferConverter = PixelBufferConverter()
     private let compositionService: MetalCompositionService?
 
+    /// GPU 合成管线是否可用；不可用时快门应保持禁用（P2-5）。
+    var isReady: Bool { compositionService != nil }
+
     init(sessionManager: CaptureSessionManager) {
         self.sessionManager = sessionManager
         let output = OutputService()
         self.outputService = output
         self.noiseReducer = LightweightNoiseReducer(context: output.sharedContext)
         self.faceDetector = FaceDetector(context: output.sharedContext)
-        self.compositionService = try? MetalCompositionService()
+        do {
+            self.compositionService = try MetalCompositionService()
+        } catch {
+            // P2-5：初始化即暴露 GPU 管线失败，避免等到按下快门才报错。
+            Logger.shared.error(
+                "Metal 合成管线初始化失败：\(error.localizedDescription)",
+                category: "capture"
+            )
+            self.compositionService = nil
+        }
     }
 
+    @concurrent
     func capture(
         request: CaptureRequest,
         onProgress: @escaping @Sendable (CapturePipelineProgress) -> Void,
         onProcessing: @escaping @Sendable () -> Void,
         onCaptureStarted: @escaping @Sendable () -> Void
     ) async throws -> CaptureOutcome {
-        guard let capabilities = sessionManager.currentCapabilities else {
+        // 内存降级先于帧源创建（P1-3）：回退 12MP 时不再按原档位采集。
+        let mode = MemoryDegradationPolicy.mode(
+            tier: request.tier,
+            availableBytes: ProcessMemory.availableBytes()
+        )
+        let workingTier: AppConfiguration.ResolutionTier =
+            mode == .fallback12MP ? .twelveMP : request.tier
+
+        // P0-2：按目标档位选择 format 后再读取能力与曝光。
+        guard let capabilities = await sessionManager.prepareCapture(for: workingTier) else {
             throw NightError.deviceUnavailable
         }
         guard let exposure = await sessionManager.currentExposureState() else {
@@ -90,13 +115,18 @@ final class CapturePipeline: @unchecked Sendable {
             exposureTargetOffset: exposure.targetOffset,
             userEVCompensation: request.userEV,
             isStable: request.isStable,
-            tier: request.tier,
+            tier: workingTier,
             format: capabilities.formatCapabilities,
             manualDuration: request.manualDuration
         ))
+        // P2-2：缩放系数先钳制，且结果不得超过原计划帧数。
+        let scale = request.frameCapScale.isFinite
+            ? min(max(request.frameCapScale, 0), 1)
+            : 1
+        let scaledCount = Int((Double(basePlan.frameCount) * scale).rounded())
         let frameCount = max(
-            3,
-            Int((Double(basePlan.frameCount) * request.frameCapScale).rounded())
+            AppConfiguration.Diagnostics.fallbackFrameThreshold,
+            min(basePlan.frameCount, scaledCount)
         )
         let plan = ExposurePlan(
             duration: basePlan.duration,
@@ -108,7 +138,7 @@ final class CapturePipeline: @unchecked Sendable {
         )
 
         // 2. 帧源（TR-3.2.1 / D-1）
-        let channel = capabilities.captureChannel(for: request.tier)
+        let channel = capabilities.captureChannel(for: workingTier)
         let source: FrameSource
         switch channel {
         case .video:
@@ -116,7 +146,7 @@ final class CapturePipeline: @unchecked Sendable {
         case .photo:
             source = try await sessionManager.makePhotoFrameSource(
                 plan: plan,
-                tier: request.tier
+                tier: workingTier
             )
         case .photoSingle:
             // D-4 未决，V1 不进入 48MP 单帧路径。
@@ -125,101 +155,121 @@ final class CapturePipeline: @unchecked Sendable {
 
         defer { sessionManager.resumeAutoExposure() }
 
-        // 3. 采集（忙则跳过、曝光校验由帧源内部完成）
-        try await source.start()
-        onCaptureStarted()
-        var frames = await collectFrames(
-            from: source,
-            plan: plan,
-            onProgress: onProgress
-        )
-        await source.stop()
-        let stats = source.stats
-        let totalFrameCount = frames.count
-
-        guard totalFrameCount > 0 else {
-            throw NightError.insufficientFrames(accepted: 0, planned: plan.frameCount)
-        }
-
-        onProcessing()
-
-        // 处理阶段超时（2.5.3）：从最后一帧采集完成开始计时。
-        let processingStart = Date()
-        let timeoutLimit = AppConfiguration.Timeout.processingTimeoutSeconds(
-            for: request.tier,
-            frameCount: totalFrameCount
-        )
-        func checkProcessingTimeout() throws {
-            let elapsed = Date().timeIntervalSince(processingStart)
-            if elapsed > timeoutLimit {
-                throw NightError.compositionTimeout(
-                    elapsedSeconds: elapsed,
-                    limitSeconds: timeoutLimit
-                )
-            }
-        }
-
-        // 内存降级模式（TR-4.5.2）：标准 → 降精度 → 分段 → 12MP 回退。
-        let mode = MemoryDegradationPolicy.mode(
-            tier: request.tier,
-            availableBytes: ProcessMemory.availableBytes()
-        )
-        let workingTier: AppConfiguration.ResolutionTier =
-            mode == .fallback12MP ? .twelveMP : request.tier
-
         guard let compositionService else {
             throw NightError.gpuPipelineCreationFailed(reason: "compositionInit")
         }
 
-        // 4. 配准 + 帧间归一化 + 流式合成（3.4 / 3.5）
-        let prepareStart = Date()
-        let firstFrame = frames.removeFirst()
-        let rawReference = try pixelBufferConverter.bgra(from: firstFrame.pixelBuffer)
-        let reference = try resizedIfNeeded(rawReference, to: workingTier)
-        let referenceMean = FrameColorStatistics.meanColor(of: reference)
-        var sharpnessGate = SharpnessGate()
-        var validFrameCount = 1
-        var nonReferenceIndex = 0
+        // 3. 采集 + 流式合成：边收边处理，只常驻参考帧与当前帧（P0-1）。
+        try await source.start()
+        onCaptureStarted()
 
-        let faceOrientation: CGImagePropertyOrientation =
-            sessionManager.currentLens == .front ? .leftMirrored : .right
-        let faceBoxes = faceDetector.detect(
-            in: reference,
-            orientation: faceOrientation
-        ).map(\.boundingBox)
+        let captureStart = Date()
+        let processingStartLimit = AppConfiguration.Timeout.processingTimeoutSeconds(
+            for: workingTier,
+            frameCount: plan.frameCount
+        )
+        let timeoutTask = Task {
+            do {
+                try await Task.sleep(
+                    for: .seconds(plan.duration + AppConfiguration.FramePlan.captureTimeoutPaddingSeconds)
+                )
+                await source.stop()
+            } catch {
+                // P1-4：取消后不得再执行 stop()。
+                return
+            }
+        }
 
-        // 权重按总帧数缩放，保证 8 位累加器不溢出。
         let compositionOptions = CompositionOptions(
             precision: mode == .standard ? .float16 : .uint8,
-            weightScale: mode == .standard ? 1 : 1 / Float(max(1, totalFrameCount))
+            weightScale: mode == .standard ? 1 : 1 / Float(max(1, plan.frameCount))
         )
-        let segmentedSplit = max(1, (totalFrameCount - 1) / 2)
-        var activeSession = try compositionService.beginComposition(
-            reference: reference,
-            options: compositionOptions
-        )
-        let prepareSeconds = Date().timeIntervalSince(prepareStart)
+        let segmentedSplit = max(1, (plan.frameCount - 1) / 2)
 
-        // 逐帧取出并处理，帧缓冲在 append 后立即释放。
+        var iterator = source.frames.makeAsyncIterator()
+        var reference: CVPixelBuffer?
+        var referenceMean = SIMD3<Double>.zero
+        var sharpnessGate = SharpnessGate()
+        var activeSession: CompositionSession?
+        var faceBoxes: [CGRect] = []
+        var validFrameCount = 0
+        var nonReferenceIndex = 0
+        var processingDropped = 0
+        var prepareSeconds: Double = 0
+        var mergeSeconds: Double = 0
         var alignSeconds: Double = 0
-        let mergeStart = Date()
-        while !frames.isEmpty {
-            let frame = frames.removeFirst()
-            try checkProcessingTimeout()
+        var lastFrameAt: Date?
+        var mergeLoopStart: Date?
+
+        func checkProcessingTimeout() throws {
+            guard let lastFrameAt else { return }
+            let elapsed = Date().timeIntervalSince(lastFrameAt)
+            if elapsed > processingStartLimit {
+                throw NightError.compositionTimeout(
+                    elapsedSeconds: elapsed,
+                    limitSeconds: processingStartLimit
+                )
+            }
+        }
+
+        while let frame = await iterator.next() {
+            // P2-3：处理循环支持取消，取消后不产出中间结果。
+            try Task.checkCancellation()
+            lastFrameAt = Date()
+
+            if reference == nil {
+                let prepareStart = Date()
+                let rawReference = try pixelBufferConverter.bgra(from: frame.pixelBuffer)
+                let buffer = try resizedIfNeeded(rawReference, to: workingTier)
+                reference = buffer
+                referenceMean = FrameColorStatistics.meanColor(of: buffer)
+                sharpnessGate = SharpnessGate()
+                validFrameCount = 1
+                let orientation = Self.faceOrientation(
+                    lens: sessionManager.currentLens,
+                    exifOrientation: request.exifOrientation
+                )
+                faceBoxes = faceDetector.detect(
+                    in: buffer,
+                    orientation: orientation
+                ).map(\.boundingBox)
+                activeSession = try compositionService.beginComposition(
+                    reference: buffer,
+                    options: compositionOptions
+                )
+                prepareSeconds = Date().timeIntervalSince(prepareStart)
+                mergeLoopStart = Date()
+                onProgress(CapturePipelineProgress(
+                    elapsedSeconds: Date().timeIntervalSince(captureStart),
+                    plannedSeconds: plan.duration,
+                    mergedFrames: validFrameCount,
+                    plannedFrames: plan.frameCount
+                ))
+                continue
+            }
+
             let converted = try pixelBufferConverter.bgra(from: frame.pixelBuffer)
             let buffer = try resizedIfNeeded(converted, to: workingTier)
             let sharpness = SharpnessMetric.laplacianVariance(pixelBuffer: buffer) ?? 0
-            guard sharpnessGate.evaluate(sharpness: sharpness) else { continue }
+            guard sharpnessGate.evaluate(sharpness: sharpness) else {
+                processingDropped += 1
+                continue
+            }
 
             let alignment: AlignmentResult
             let alignStart = Date()
             do {
                 alignment = try alignmentService.align(
-                    reference: reference,
+                    reference: reference!,
                     floating: buffer
                 )
             } catch {
                 alignSeconds += Date().timeIntervalSince(alignStart)
+                processingDropped += 1
+                Logger.shared.warning(
+                    "配准失败，丢弃当前帧（\(processingDropped)）：\(error.localizedDescription)",
+                    category: "capture"
+                )
                 continue
             }
             alignSeconds += Date().timeIntervalSince(alignStart)
@@ -230,21 +280,28 @@ final class CapturePipeline: @unchecked Sendable {
                 frameMean: mean
             )
 
-            // 逐块失配度权重：运动块降权，权重和为零处由合成回退参考帧。
             guard let mismatch = try? mismatchAnalyzer.weights(
-                reference: reference,
+                reference: reference!,
                 current: buffer,
-                iso: plan.iso
+                iso: Double(frame.iso)
             ) else {
+                processingDropped += 1
+                Logger.shared.warning(
+                    "失配权重计算失败，丢弃当前帧（\(processingDropped)）",
+                    category: "capture"
+                )
                 continue
             }
 
-            // 人脸区额外降权（TR-3.5.10）：第一帧满权，其后 0.5。
             var weights = mismatch.weights
             if !faceBoxes.isEmpty {
+                let orientation = Self.faceOrientation(
+                    lens: sessionManager.currentLens,
+                    exifOrientation: request.exifOrientation
+                )
                 FaceRegionWeighting.apply(
                     faceBoxes: faceBoxes,
-                    orientation: faceOrientation,
+                    orientation: orientation,
                     expansionRatio: AppConfiguration.Face.boxExpansionRatio,
                     factor: nonReferenceIndex == 0 ? 1 : 0.5,
                     weights: &weights,
@@ -254,7 +311,7 @@ final class CapturePipeline: @unchecked Sendable {
             }
 
             // 追加后立即释放该帧缓冲，不再保留全部有效帧。
-            try activeSession.append(CompositionFrame(
+            try activeSession?.append(CompositionFrame(
                 pixelBuffer: buffer,
                 transform: alignment.transform,
                 gains: gains,
@@ -268,22 +325,47 @@ final class CapturePipeline: @unchecked Sendable {
             // 分段合成：第一批结束后归一化，作为第二批的参考。
             if mode == .segmented,
                nonReferenceIndex == segmentedSplit,
-               nonReferenceIndex < totalFrameCount - 1 {
-                let checkpoint = try activeSession.finish(output: .bgra8)
+               nonReferenceIndex < plan.frameCount - 1,
+               let checkpoint = try activeSession?.finish(output: .bgra8) {
                 activeSession = try compositionService.beginComposition(
                     reference: checkpoint,
                     options: compositionOptions
                 )
             }
-        }
-        let mergeSeconds = Date().timeIntervalSince(mergeStart)
-        let mergeSecondsExcludingAlign = max(0, mergeSeconds - alignSeconds)
 
-        let composited = try activeSession.finish()
+            try checkProcessingTimeout()
+            onProgress(CapturePipelineProgress(
+                elapsedSeconds: Date().timeIntervalSince(captureStart),
+                plannedSeconds: plan.duration,
+                mergedFrames: validFrameCount,
+                plannedFrames: plan.frameCount
+            ))
+        }
+
+        await source.stop()
+        timeoutTask.cancel()
+        try Task.checkCancellation()
+        let mergeLoopSeconds = mergeLoopStart.map { Date().timeIntervalSince($0) } ?? 0
+        let stats = source.stats
+
+        guard reference != nil, let session = activeSession else {
+            throw NightError.insufficientFrames(accepted: 0, planned: plan.frameCount)
+        }
+        guard validFrameCount > 0 else {
+            throw NightError.insufficientFrames(accepted: 0, planned: plan.frameCount)
+        }
+
+        onProcessing()
+
+        let finishStart = Date()
+        let composited = try session.finish()
+        let finishSeconds = Date().timeIntervalSince(finishStart)
+        mergeSeconds = max(0, mergeLoopSeconds - alignSeconds) + finishSeconds
+        let mergeSecondsExcludingAlign = mergeSeconds
         try checkProcessingTimeout()
 
         let enhanceStart = Date()
-        // 5.1 轻量降噪：强度随 ISO 与有效帧数变化（TR-3.5.18）
+        // 5.1 轻量降噪：强度随 ISO 与有效帧数变化（TR-3.5.18 / TR-3.5.19）
         let noiseStrength = NoiseStrengthCalculator.strength(
             iso: plan.iso,
             effectiveFrameCount: validFrameCount
@@ -301,7 +383,7 @@ final class CapturePipeline: @unchecked Sendable {
         try checkProcessingTimeout()
 
         // 6. 增强参数（3.5.5）
-        let luma = FrameColorStatistics.lumaStats(of: reference)
+        let luma = FrameColorStatistics.lumaStats(of: reference!)
         let enhancement = enhancementService.makePlan(EnhancementRequest(
             meanLuma: luma.meanLuma,
             highlightRatio: luma.highlightRatio,
@@ -365,11 +447,19 @@ final class CapturePipeline: @unchecked Sendable {
             PerformanceStage.encode.rawValue: milliseconds(encodeSeconds)
         ]
 
+        // 2.5.2 结果级兜底：有效帧 1–2 时明示环境过暗。
+        let degradation: QualityDegradation?
+        if validFrameCount < AppConfiguration.Diagnostics.fallbackFrameThreshold {
+            degradation = .insufficientFrames
+        } else {
+            degradation = MemoryDegradationPolicy.qualityDegradation(for: mode)
+        }
+
         Logger.shared.info(
             "拍摄完成：合成 \(validFrameCount)/\(plan.frameCount) 帧，"
                 + "merged=\(stats.merged) rejected=\(stats.rejected) skipped=\(stats.skipped)，"
-                + "通道=\(channel.rawValue)，预设=\(enhancement.preset.rawValue)，"
-                + "内存模式=\(mode.rawValue)",
+                + "处理丢弃=\(processingDropped)，通道=\(channel.rawValue)，"
+                + "预设=\(enhancement.preset.rawValue)，内存模式=\(mode.rawValue)",
             category: "capture"
         )
 
@@ -379,7 +469,7 @@ final class CapturePipeline: @unchecked Sendable {
             plannedFrames: plan.frameCount,
             preset: enhancement.preset,
             effectiveGainEV: enhancement.effectiveGainEV,
-            qualityDegradation: MemoryDegradationPolicy.qualityDegradation(for: mode),
+            qualityDegradation: degradation,
             frameStatistics: FrameStatistics(
                 merged: stats.merged,
                 rejected: stats.rejected,
@@ -387,7 +477,8 @@ final class CapturePipeline: @unchecked Sendable {
             ),
             channel: channel.rawValue,
             compositionMode: mode.rawValue,
-            stageMilliseconds: stageMilliseconds
+            stageMilliseconds: stageMilliseconds,
+            processingDropped: processingDropped
         )
     }
 
@@ -409,36 +500,23 @@ final class CapturePipeline: @unchecked Sendable {
         )
     }
 
-    // MARK: - 采集循环
+    // MARK: - 方向
 
-    private func collectFrames(
-        from source: FrameSource,
-        plan: ExposurePlan,
-        onProgress: @escaping @Sendable (CapturePipelineProgress) -> Void
-    ) async -> [Frame] {
-        let start = Date()
-        let timeout = plan.duration + AppConfiguration.FramePlan.captureTimeoutPaddingSeconds
-        var collected: [Frame] = []
-
-        let timeoutTask = Task {
-            try? await Task.sleep(for: .seconds(timeout))
-            await source.stop()
+    /// 人脸检测方向：后置直接使用 EXIF 方向，前置补镜像（P2-1）。
+    static func faceOrientation(
+        lens: CameraLens,
+        exifOrientation: Int
+    ) -> CGImagePropertyOrientation {
+        guard let exif = CGImagePropertyOrientation(rawValue: UInt32(exifOrientation)) else {
+            return lens.isFront ? .leftMirrored : .right
         }
-
-        for await frame in source.frames {
-            if Task.isCancelled { break }
-            collected.append(frame)
-            let elapsed = Date().timeIntervalSince(start)
-            onProgress(CapturePipelineProgress(
-                elapsedSeconds: elapsed,
-                plannedSeconds: plan.duration,
-                mergedFrames: collected.count,
-                plannedFrames: plan.frameCount
-            ))
+        guard lens.isFront else { return exif }
+        switch exif {
+        case .up: return .upMirrored
+        case .down: return .downMirrored
+        case .left: return .leftMirrored
+        case .right: return .rightMirrored
+        default: return exif
         }
-
-        timeoutTask.cancel()
-        await source.stop()
-        return collected
     }
 }

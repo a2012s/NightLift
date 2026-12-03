@@ -285,6 +285,59 @@ public final class DeviceCapability: @unchecked Sendable {
         lock.unlock()
     }
 
+    // MARK: - Format 选择
+
+    /// 设备默认 format：优先 24MP，其次 12MP。
+    static func preferredFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        selectFormat(from: device.formats, for: .twentyFourMP)
+            ?? selectFormat(from: device.formats, for: .twelveMP)
+    }
+
+    /// 按目标档位从 `device.formats` 中选择 format（P0-2 / TR-3.2.1）。
+    ///
+    /// - 24MP / 48MP：要求 `supportedMaxPhotoDimensions` 含目标精确尺寸；
+    /// - 12MP：优先选择视频尺寸可承载 4032×3024 的 format，使 D-1 的视频通道
+    ///   有机会成立；其次退回仅满足 photo 尺寸的 format；
+    /// - 同档多个候选时优先视频面积，其次最高帧率，兼顾预览质量。
+    static func selectFormat(
+        from formats: [AVCaptureDevice.Format],
+        for tier: AppConfiguration.ResolutionTier
+    ) -> AVCaptureDevice.Format? {
+        let target = tier.pixelSize
+        let targetArea = target.width * target.height
+
+        func supportsPhoto(_ format: AVCaptureDevice.Format) -> Bool {
+            format.supportedMaxPhotoDimensions.contains {
+                Int($0.width) == target.width && Int($0.height) == target.height
+            }
+        }
+        func videoArea(_ format: AVCaptureDevice.Format) -> Int {
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return Int(size.width) * Int(size.height)
+        }
+        func maxFrameRate(_ format: AVCaptureDevice.Format) -> Double {
+            format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+        }
+        func best(_ candidates: [AVCaptureDevice.Format]) -> AVCaptureDevice.Format? {
+            candidates.max { lhs, rhs in
+                let lhsScore = (videoArea(lhs), maxFrameRate(lhs))
+                let rhsScore = (videoArea(rhs), maxFrameRate(rhs))
+                return lhsScore < rhsScore
+            }
+        }
+
+        let photoCandidates = formats.filter(supportsPhoto)
+        guard !photoCandidates.isEmpty else { return nil }
+
+        if tier == .twelveMP {
+            let videoCandidates = photoCandidates.filter { videoArea($0) >= targetArea }
+            if let format = best(videoCandidates) {
+                return format
+            }
+        }
+        return best(photoCandidates)
+    }
+
     // MARK: - 探测
 
     /// 纯读取：不修改设备配置，不触发任何锁定。

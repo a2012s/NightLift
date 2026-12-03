@@ -2,7 +2,6 @@ import AVFoundation
 import Core
 import CoreMedia
 import Foundation
-import UIKit
 
 /// 采集会话状态。仅描述会话自身，不代表拍摄页状态机（FR-2.4.1）。
 public enum CaptureSessionState: Sendable, Equatable {
@@ -199,8 +198,23 @@ public final class CaptureSessionManager: @unchecked Sendable {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
-        // P2-06：视频通道使用 .high，禁用 .photo 预设。
-        if session.canSetSessionPreset(.high) {
+        // TR-3.2.1：按目标档位主动选择 format，而不是依赖 .high 的 1080p 默认。
+        if session.canSetSessionPreset(.inputPriority) {
+            session.sessionPreset = .inputPriority
+        }
+        if let preferred = DeviceCapability.preferredFormat(for: device) {
+            do {
+                try device.lockForConfiguration()
+                device.activeFormat = preferred
+                device.unlockForConfiguration()
+            } catch {
+                Logger.shared.warning(
+                    "选择默认 format 失败：\(error.localizedDescription)",
+                    category: "capture.session"
+                )
+            }
+        } else if session.canSetSessionPreset(.high) {
+            // 设备没有任何满足 24MP 的 format 时退回 .high，由档位回退逻辑接管。
             session.sessionPreset = .high
         }
 
@@ -273,6 +287,59 @@ public final class CaptureSessionManager: @unchecked Sendable {
                     targetOffset: Double(device.exposureTargetOffset)
                 ))
             }
+        }
+    }
+
+    /// 按目标档位准备 format 并刷新能力缓存（P0-2 / TR-3.2.1）。
+    ///
+    /// 12MP 优先切到可承载 4032×3024 视频的 format；24MP 要求
+    /// `supportedMaxPhotoDimensions` 精确包含 5712×4284。切换失败时保留当前
+    /// format，由上层按 FR-2.3.3 回退或报错。
+    public func prepareCapture(
+        for tier: AppConfiguration.ResolutionTier
+    ) async -> DeviceFormatCapabilities? {
+        await withCheckedContinuation { continuation in
+            sessionQueue.async { [weak self] in
+                guard let self, let device = self.currentDevice else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                self.applyFormatIfNeeded(for: tier, device: device)
+                let capabilities = self.deviceCapabilities.refresh(for: device)
+                self.stateLock.lock()
+                self._currentCapabilities = capabilities
+                self.stateLock.unlock()
+                self.applyFrameRateLimit(to: device, fps: self.previewFrameRateLimitValue())
+                continuation.resume(returning: capabilities)
+            }
+        }
+    }
+
+    private func applyFormatIfNeeded(
+        for tier: AppConfiguration.ResolutionTier,
+        device: AVCaptureDevice
+    ) {
+        guard let format = DeviceCapability.selectFormat(
+            from: device.formats,
+            for: tier
+        ), device.activeFormat !== format else {
+            return
+        }
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if session.canSetSessionPreset(.inputPriority) {
+            session.sessionPreset = .inputPriority
+        }
+        do {
+            try device.lockForConfiguration()
+            device.activeFormat = format
+            device.unlockForConfiguration()
+        } catch {
+            Logger.shared.warning(
+                "切换 \(tier.rawValue) format 失败：\(error.localizedDescription)",
+                category: "capture.session"
+            )
         }
     }
 
@@ -464,6 +531,21 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
         session.addInput(newInput)
 
+        // 新镜头也按目标档位选择 format，避免沿用 1080p 默认（P0-2）。
+        if let preferred = DeviceCapability.preferredFormat(for: newDevice),
+           newDevice.activeFormat !== preferred {
+            do {
+                try newDevice.lockForConfiguration()
+                newDevice.activeFormat = preferred
+                newDevice.unlockForConfiguration()
+            } catch {
+                Logger.shared.warning(
+                    "新镜头 format 选择失败：\(error.localizedDescription)",
+                    category: "capture.session"
+                )
+            }
+        }
+
         do {
             try applyZoom(for: lens, to: newDevice)
         } catch {
@@ -590,22 +672,6 @@ public final class CaptureSessionManager: @unchecked Sendable {
         })
 
         observers.append(center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleEnterBackground()
-        })
-
-        observers.append(center.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleEnterForeground()
-        })
-
-        observers.append(center.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil,
             queue: .main
@@ -656,7 +722,8 @@ public final class CaptureSessionManager: @unchecked Sendable {
         emit(.interruptionEnded)
     }
 
-    private func handleEnterBackground() {
+    /// 应用进入后台时由 App 层调用（TR-3.2.9）。
+    public func handleEnterBackground() {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.isSuspended = true
@@ -669,7 +736,8 @@ public final class CaptureSessionManager: @unchecked Sendable {
         emit(.enteredBackground)
     }
 
-    private func handleEnterForeground() {
+    /// 应用回到前台时由 App 层调用（TR-3.2.9 / TR-3.2.11）。
+    public func handleEnterForeground() {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.isSuspended = false

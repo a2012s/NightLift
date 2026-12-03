@@ -13,6 +13,8 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
     public var skippedFrames: Int
     public var memoryMode: String
     public var stageMilliseconds: [String: Int]
+    /// 处理阶段丢弃的帧数（P1-5）。
+    public var processingDropped: Int
 
     public init(
         capturedAt: Date = Date(),
@@ -23,7 +25,8 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
         rejectedFrames: Int = 0,
         skippedFrames: Int = 0,
         memoryMode: String = CompositionMode.standard.rawValue,
-        stageMilliseconds: [String: Int] = [:]
+        stageMilliseconds: [String: Int] = [:],
+        processingDropped: Int = 0
     ) {
         self.capturedAt = capturedAt
         self.tier = tier
@@ -34,6 +37,7 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
         self.skippedFrames = skippedFrames
         self.memoryMode = memoryMode
         self.stageMilliseconds = stageMilliseconds
+        self.processingDropped = processingDropped
     }
 
     /// 有效帧不足 3 视为兜底触发（NFR-5.3.2）。

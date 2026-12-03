@@ -63,7 +63,12 @@ final class DiagnosticsStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let store = DiagnosticsStore(persistenceURL: url)
-        store.record(CaptureSessionDiagnostics(tier: "24MP", mergedFrames: 6, plannedFrames: 8))
+        store.record(CaptureSessionDiagnostics(
+            tier: "24MP",
+            mergedFrames: 6,
+            plannedFrames: 8,
+            processingDropped: 2
+        ))
         store.recordTimeout()
         store.recordPermissionDenied(kind: "camera")
         store.recordThermal("serious")
@@ -74,6 +79,7 @@ final class DiagnosticsStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.permissionDenials["camera"], 1)
         XCTAssertEqual(reloaded.thermalDistribution["serious"], 1)
         XCTAssertEqual(reloaded.recentSessions.count, 1)
+        XCTAssertEqual(reloaded.recentSessions.first?.processingDropped, 2)
     }
 
     func testResetClearsAggregates() {

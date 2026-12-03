@@ -179,7 +179,11 @@ final class CameraViewModel: ObservableObject {
     // MARK: - 控件可用性（TR-3.7.6）
 
     var isControlsEnabled: Bool {
-        phase == .idle && isCameraReady && !isSwitchingCamera && loadPolicy.allowsNewCapture
+        phase == .idle
+            && isCameraReady
+            && !isSwitchingCamera
+            && loadPolicy.allowsNewCapture
+            && capturePipeline.isReady
     }
 
     /// 供设置页诊断导出使用的本次运行性能摘要。
@@ -272,6 +276,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 errorMessage = L10n.text(error.userMessageKey)
                 phase = error.failureState == .error ? .error : .idle
+            } catch is CancellationError {
+                errorMessage = nil
+                phase = .idle
             } catch {
                 errorMessage = L10n.text("error.session.startFailed")
                 phase = .idle
@@ -468,8 +475,19 @@ final class CameraViewModel: ObservableObject {
             rejectedFrames: outcome.frameStatistics.rejected,
             skippedFrames: outcome.frameStatistics.skipped,
             memoryMode: outcome.compositionMode,
-            stageMilliseconds: outcome.stageMilliseconds
+            stageMilliseconds: outcome.stageMilliseconds,
+            processingDropped: outcome.processingDropped
         ))
+    }
+
+    // MARK: - 生命周期（P2-8：App 层转交，Capture 不依赖 UIKit）
+
+    func handleAppBackground() {
+        sessionManager.handleEnterBackground()
+    }
+
+    func handleAppForeground() {
+        sessionManager.handleEnterForeground()
     }
 
     // MARK: - 会话回调
@@ -487,6 +505,9 @@ final class CameraViewModel: ObservableObject {
         case .running:
             isCameraReady = true
             cameraStatusText = nil
+            if !capturePipeline.isReady {
+                errorMessage = L10n.text("error.composition.gpu")
+            }
             recordColdStartIfNeeded()
             lens = sessionManager.currentLens
             if let capabilities = sessionManager.currentCapabilities {

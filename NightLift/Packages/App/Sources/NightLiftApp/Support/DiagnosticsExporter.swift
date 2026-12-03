@@ -90,6 +90,7 @@ enum DiagnosticsExporter {
                     session.plannedFrames,
                     session.rejectedFrames,
                     session.skippedFrames,
+                    session.processingDropped,
                     session.memoryMode
                 ))
                 if !session.stageMilliseconds.isEmpty {

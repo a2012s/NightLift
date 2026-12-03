@@ -4,7 +4,7 @@ import SwiftUI
 /// 设置页（FR-2.3.3 / TR-3.5.22）。
 ///
 /// V1 仅开放 12MP / 24MP；48MP 依赖 D-4 决策，不展示（FR-2.3.2）。
-struct SettingsSheet: View {
+struct SettingsView: View {
     @ObservedObject var viewModel: CameraViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var diagnosticsURL: URL?
