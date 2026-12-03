@@ -30,23 +30,19 @@ final class StorageAndMemoryPolicyTests: XCTestCase {
         let tier = AppConfiguration.ResolutionTier.twentyFourMP
         let standard = MemoryDegradationPolicy.estimatedPeakBytes(mode: .standard, tier: tier)
         let reduced = MemoryDegradationPolicy.estimatedPeakBytes(mode: .reducedPrecision, tier: tier)
-        let segmented = MemoryDegradationPolicy.estimatedPeakBytes(mode: .segmented, tier: tier)
         let fallback = MemoryDegradationPolicy.estimatedPeakBytes(mode: .fallback12MP, tier: tier)
 
         XCTAssertGreaterThan(standard, reduced)
-        XCTAssertGreaterThan(reduced, segmented)
-        XCTAssertGreaterThan(segmented, fallback)
+        XCTAssertGreaterThan(reduced, fallback)
 
         XCTAssertEqual(MemoryDegradationPolicy.mode(tier: tier, availableBytes: standard), .standard)
         XCTAssertEqual(MemoryDegradationPolicy.mode(tier: tier, availableBytes: reduced), .reducedPrecision)
-        XCTAssertEqual(MemoryDegradationPolicy.mode(tier: tier, availableBytes: segmented), .segmented)
         XCTAssertEqual(MemoryDegradationPolicy.mode(tier: tier, availableBytes: fallback), .fallback12MP)
     }
 
     func testQualityDegradationNotesOnlyForVisibleSteps() {
         XCTAssertNil(MemoryDegradationPolicy.qualityDegradation(for: .standard))
         XCTAssertNil(MemoryDegradationPolicy.qualityDegradation(for: .reducedPrecision))
-        XCTAssertEqual(MemoryDegradationPolicy.qualityDegradation(for: .segmented), .segmented)
         XCTAssertEqual(MemoryDegradationPolicy.qualityDegradation(for: .fallback12MP), .twelveMP)
     }
 

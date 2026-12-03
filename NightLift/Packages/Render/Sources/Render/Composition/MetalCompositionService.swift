@@ -30,6 +30,24 @@ public enum CompositionOutputFormat: Sendable, Equatable {
     }
 }
 
+/// 8 位累加器的块权重定点化（0…255）。
+///
+/// `rgba8Unorm` 的 A 通道只有 8 位，直接按 1/N 缩放后 0.1/0.3/0.5
+/// 会落到很粗的码值。先把权重量化到 0…255 再按 1/N 缩放，可保证
+/// 常用档位映射到互不相同的码值；残余量化误差 ≤ 0.5/255/帧。
+enum WeightFixedPoint {
+    static let steps: Float = 255
+
+    static func code(for weight: Float) -> Int {
+        let clamped = min(max(weight, 0), 1)
+        return Int((clamped * steps).rounded())
+    }
+
+    static func quantize(_ weights: [Float]) -> [Float] {
+        weights.map { Float(code(for: $0)) / steps }
+    }
+}
+
 /// 单次合成选项。
 public struct CompositionOptions: Sendable, Equatable {
     public let precision: AccumulatorPrecision
@@ -183,8 +201,12 @@ public final class MetalCompositionService: CompositionServicing, @unchecked Sen
             ? accumulatePipeline8
             : accumulatePipeline16
         let frameCV = try wrap(frame.pixelBuffer)
+        // 8 位累加器先把块权重定点到 0…255，避免 0.1/0.3/0.5 在 A 通道糊成同档。
+        let quantizedWeights = options.precision == .uint8
+            ? frame.blockWeights.map(WeightFixedPoint.quantize)
+            : frame.blockWeights
         let weights = try makeWeightTexture(
-            weights: frame.blockWeights,
+            weights: quantizedWeights,
             width: frame.blockGridWidth,
             height: frame.blockGridHeight
         )

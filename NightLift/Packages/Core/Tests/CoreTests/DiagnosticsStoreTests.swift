@@ -17,6 +17,19 @@ final class DiagnosticsStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.timeoutRate, 1.0 / 3.0, accuracy: 1e-12)
     }
 
+    func testTimedOutSessionCountsOnce() {
+        let store = DiagnosticsStore()
+        store.record(
+            CaptureSessionDiagnostics(tier: "12MP", mergedFrames: 6, plannedFrames: 8),
+            timedOut: true
+        )
+
+        let snapshot = store.snapshot()
+        XCTAssertEqual(snapshot.captureAttempts, 1)
+        XCTAssertEqual(snapshot.timeoutSessions, 1)
+        XCTAssertEqual(snapshot.timeoutRate, 1.0, accuracy: 1e-12)
+    }
+
     func testEmptyStoreHasZeroRates() {
         let snapshot = DiagnosticsStore().snapshot()
         XCTAssertEqual(snapshot.fallbackRate, 0)
@@ -67,7 +80,8 @@ final class DiagnosticsStoreTests: XCTestCase {
             tier: "24MP",
             mergedFrames: 6,
             plannedFrames: 8,
-            processingDropped: 2
+            processingDropped: 2,
+            rejectionReasons: ["sharpness": 1, "alignment": 1]
         ))
         store.recordTimeout()
         store.recordPermissionDenied(kind: "camera")
@@ -80,6 +94,8 @@ final class DiagnosticsStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.thermalDistribution["serious"], 1)
         XCTAssertEqual(reloaded.recentSessions.count, 1)
         XCTAssertEqual(reloaded.recentSessions.first?.processingDropped, 2)
+        XCTAssertEqual(reloaded.recentSessions.first?.rejectionReasons?["sharpness"], 1)
+        XCTAssertEqual(reloaded.recentSessions.first?.rejectionReasons?["alignment"], 1)
     }
 
     func testResetClearsAggregates() {

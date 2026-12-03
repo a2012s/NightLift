@@ -6,6 +6,7 @@
 "error.plan.unsupportedResolution" = "当前镜头不支持该分辨率，已切换到最近可用档位";
 "error.capture.format" = "画面格式异常，请重拍";
 "error.capture.insufficientFrames" = "环境过暗，建议保持手机稳定后重拍";
+"error.capture.noValidFrames" = "未能获取有效画面，请重试";
 "error.alignment.failed" = "未能获取清晰画面，请重试";
 "error.composition.gpu" = "图像处理初始化失败，请重启 App";
 "error.composition.memory" = "设备内存不足，已降低画质，请重试";
@@ -17,9 +18,9 @@
 
 /* 内存降级明示（TR-4.5.2） */
 
-"quality.segmented" = "已启用分段合成，画质略有下降";
 "quality.twelveMP" = "内存不足，已回退 12MP 并上采样";
 "quality.insufficientFrames" = "环境过暗，建议重拍或保持手机稳定";
+"quality.processingTimeout" = "处理超时，已用当前有效帧降级出片";
 
 /* 拍摄页（Step 4） */
 
@@ -155,3 +156,15 @@
 "diagnostics.thermal.serious" = "较热";
 "diagnostics.thermal.critical" = "过热";
 "diagnostics.report.session.stages" = "阶段耗时（ms）：%@";
+"diagnostics.report.rejections" = "拒绝原因：%@";
+"diagnostics.report.session.memory" = "内存峰值：%lld MB%@";
+"diagnostics.report.session.memoryExceeded" = "（超预算）";
+"diagnostics.rejection.sharpness" = "锐度不足";
+"diagnostics.rejection.alignment" = "配准失败";
+"diagnostics.rejection.zeroWeight" = "失配权重为零";
+"diagnostics.rejection.mismatch" = "失配计算失败";
+"diagnostics.rejection.exposure" = "曝光偏差";
+"diagnostics.rejection.metadata" = "元数据缺失";
+"diagnostics.rejection.captureError" = "采集错误";
+"diagnostics.rejection.timeout" = "超时";
+"diagnostics.rejection.other" = "其他";

@@ -87,6 +87,42 @@ final class CompositionServiceTests: XCTestCase {
         XCTAssertEqual(Double(values[3]), 1.0, accuracy: 0.02)
     }
 
+    func testFixedPointWeightsKeepCommonStepsDistinct() {
+        let codes = [1.0, 0.5, 0.3, 0.1].map(WeightFixedPoint.code(for:))
+        XCTAssertEqual(codes, [255, 128, 77, 26])
+        XCTAssertEqual(Set(codes).count, codes.count)
+
+        let quantized = WeightFixedPoint.quantize([1.0, 0.5, 0.3, 0.1])
+        XCTAssertEqual(quantized[1], 128.0 / 255.0, accuracy: 1e-6)
+        XCTAssertEqual(quantized[2], 77.0 / 255.0, accuracy: 1e-6)
+        XCTAssertEqual(quantized[3], 26.0 / 255.0, accuracy: 1e-6)
+    }
+
+    func testUint8AccumulatorCodesStayDistinctPerFrameCount() {
+        // A 通道码值 = round(quantizedWeight × 255 / N)，N 取 8/16/32。
+        for frameCount in [8, 16, 32] {
+            let codes = [1.0, 0.5, 0.3, 0.1].map { weight -> Int in
+                let quantized = WeightFixedPoint.quantize([Float(weight)])[0]
+                return Int((quantized * 255 / Float(frameCount)).rounded())
+            }
+            XCTAssertEqual(Set(codes).count, codes.count, "N=\(frameCount) 时码值应互不相同：\(codes)")
+            XCTAssertTrue(codes.allSatisfy { $0 > 0 }, "N=\(frameCount) 时最弱权重不应归零：\(codes)")
+        }
+    }
+
+    func testFixedPointNormalizationErrorStaysBounded() {
+        let ideal: [Float] = [1.0, 0.5, 0.3, 0.1, 1.0, 0.5, 0.3, 0.1]
+        let quantized = WeightFixedPoint.quantize(ideal)
+        let idealSum = ideal.reduce(0, +)
+        let quantizedSum = quantized.reduce(0, +)
+        let error = abs(idealSum - quantizedSum)
+
+        // 每帧最多 0.5/255 的量化误差，8 帧合计不超过 8 × 0.5/255。
+        XCTAssertLessThanOrEqual(error, Float(ideal.count) * 0.5 / 255 + 1e-6)
+        // 归一化后的相对误差应低于 0.5%。
+        XCTAssertLessThan(error / idealSum, 0.005)
+    }
+
     private func makeGrayBuffer(value: UInt8) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

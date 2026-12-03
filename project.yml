@@ -57,6 +57,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: YES
         CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: J9QV6A24PF
+        CODE_SIGN_IDENTITY: "Apple Development"
 
 schemes:
   NightLift:

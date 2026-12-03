@@ -54,6 +54,18 @@ final class PerformanceMonitorTests: XCTestCase {
         XCTAssertEqual(summary.formattedStageDurations, "0ms/帧")
     }
 
+    func testFrameStatisticsCarriesRejectionReasons() {
+        let stats = FrameStatistics(
+            merged: 5,
+            rejected: 3,
+            skipped: 1,
+            rejectionReasons: ["sharpness": 2, "exposure": 1]
+        )
+        XCTAssertEqual(stats.totalSeen, 9)
+        XCTAssertEqual(stats.rejectionReasons["sharpness"], 2)
+        XCTAssertEqual(stats.rejectionReasons["exposure"], 1)
+    }
+
     func testColdStartAndShutterBudgetChecks() {
         let monitor = PerformanceMonitor()
         monitor.recordColdStart(seconds: 1.9)

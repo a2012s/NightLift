@@ -138,6 +138,47 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
     }
 
+    /// 强制释放相机设备与会话：移除全部输入/输出、停止会话、清空设备引用。
+    ///
+    /// 用于 App 退出/进程终止前清理，避免相机硬件句柄残留被其它会话占用。
+    public func releaseSession() {
+        sessionQueue.async { [weak self] in
+            self?.releaseOnQueue()
+        }
+    }
+
+    private func releaseOnQueue() {
+        if session.isRunning {
+            session.stopRunning()
+        }
+
+        session.beginConfiguration()
+        for input in session.inputs {
+            session.removeInput(input)
+        }
+        for output in session.outputs {
+            session.removeOutput(output)
+        }
+        session.commitConfiguration()
+
+        if let device = currentDevice {
+            try? device.unlockForConfiguration()
+        }
+        currentDevice = nil
+        currentInput = nil
+        isConfigured = false
+        isSuspended = false
+
+        stateLock.lock()
+        _currentCapabilities = nil
+        _currentLens = .wide
+        stateLock.unlock()
+
+        deviceCapabilities.invalidateAll()
+        setState(.stopped)
+        Logger.shared.info("相机会话已强制释放", category: "capture.session")
+    }
+
     private func warmUpOnQueue() {
         guard !isConfigured else {
             startIfNeeded()

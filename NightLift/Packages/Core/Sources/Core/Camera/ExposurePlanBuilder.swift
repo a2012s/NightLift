@@ -174,7 +174,9 @@ public enum ExposurePlanBuilder {
         if frameRange.upperBound <= 1 {
             frameCount = 1
         } else {
-            frameCount = min(max(rawFrameCount, frameRange.lowerBound), frameRange.upperBound)
+            // 只保证至少 1 帧，不再抬到 3；1–2 帧交给 2.5.2 结果级兜底
+            // （TR-3.3.9 / PRD 817）。
+            frameCount = min(max(rawFrameCount, 1), frameRange.upperBound)
         }
 
         return ExposurePlan(

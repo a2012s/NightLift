@@ -1,8 +1,10 @@
 import Foundation
 
-/// 处理阶段（PRD TR-3.8.5：准备 / 对齐 / 合并 / 增强 / 编码）。
+/// 处理阶段（TR-3.8.5；v1.4 拆出转换与分析，保证阶段耗时闭合）。
 public enum PerformanceStage: String, CaseIterable, Sendable {
     case prepare
+    case convert
+    case analyze
     case align
     case merge
     case enhance
@@ -11,6 +13,8 @@ public enum PerformanceStage: String, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .prepare: return "准备"
+        case .convert: return "转换"
+        case .analyze: return "分析"
         case .align: return "对齐"
         case .merge: return "合并"
         case .enhance: return "增强"
@@ -27,15 +31,45 @@ public enum StageExit: String, Sendable, Equatable {
 }
 
 /// 帧统计：已合并 / 已拒绝 / 已跳过（TR-3.8.5）。
+/// 帧拒绝原因（NFR-5.3.2 / TR-3.8.6）。
+public enum FrameRejectionReason: String, CaseIterable, Sendable, Equatable {
+    /// 锐度低于已见帧中位数 50%（TR-3.5.5）。
+    case sharpness
+    /// 单应/平移配准失败（TR-3.5.8）。
+    case alignment
+    /// 逐块失配权重全为零，该帧无有效贡献。
+    case zeroWeight
+    /// 失配权重计算抛错。
+    case mismatch
+    /// 快门或 ISO 超出计划容差（TR-3.3.12 / TR-3.3.13）。
+    case exposure
+    /// 缺少曝光元数据且早于稳定截止。
+    case metadata
+    /// 采集回调错误或未拿到像素缓冲。
+    case captureError
+    /// 处理阶段超时，整次拍摄中止。
+    case timeout
+    /// 其他未分类失败。
+    case other
+}
+
 public struct FrameStatistics: Equatable, Sendable {
     public var merged: Int
     public var rejected: Int
     public var skipped: Int
+    /// 按原因拆分的拒绝计数（rawValue → 次数）。
+    public var rejectionReasons: [String: Int]
 
-    public init(merged: Int = 0, rejected: Int = 0, skipped: Int = 0) {
+    public init(
+        merged: Int = 0,
+        rejected: Int = 0,
+        skipped: Int = 0,
+        rejectionReasons: [String: Int] = [:]
+    ) {
         self.merged = merged
         self.rejected = rejected
         self.skipped = skipped
+        self.rejectionReasons = rejectionReasons
     }
 
     public var totalSeen: Int { merged + rejected + skipped }

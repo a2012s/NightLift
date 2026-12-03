@@ -93,6 +93,21 @@ enum DiagnosticsExporter {
                     session.processingDropped,
                     session.memoryMode
                 ))
+                if let peak = session.memoryPeakBytes, peak > 0 {
+                    lines.append(L10n.format(
+                        "diagnostics.report.session.memory",
+                        peak / 1_048_576,
+                        session.memoryBudgetExceeded == true
+                            ? L10n.text("diagnostics.report.session.memoryExceeded")
+                            : ""
+                    ))
+                }
+                if let reasons = session.rejectionReasons, !reasons.isEmpty {
+                    lines.append(L10n.format(
+                        "diagnostics.report.rejections",
+                        formattedCounts(reasons, label: localizedRejection)
+                    ))
+                }
                 if !session.stageMilliseconds.isEmpty {
                     let stages = session.stageMilliseconds
                         .sorted { $0.key < $1.key }
@@ -159,6 +174,29 @@ enum DiagnosticsExporter {
         case "camera": return L10n.text("diagnostics.permission.camera")
         case "photoAdd": return L10n.text("diagnostics.permission.photoAdd")
         default: return kind
+        }
+    }
+
+    private static func localizedRejection(_ reason: String) -> String {
+        switch reason {
+        case FrameRejectionReason.sharpness.rawValue:
+            return L10n.text("diagnostics.rejection.sharpness")
+        case FrameRejectionReason.alignment.rawValue:
+            return L10n.text("diagnostics.rejection.alignment")
+        case FrameRejectionReason.zeroWeight.rawValue:
+            return L10n.text("diagnostics.rejection.zeroWeight")
+        case FrameRejectionReason.mismatch.rawValue:
+            return L10n.text("diagnostics.rejection.mismatch")
+        case FrameRejectionReason.exposure.rawValue:
+            return L10n.text("diagnostics.rejection.exposure")
+        case FrameRejectionReason.metadata.rawValue:
+            return L10n.text("diagnostics.rejection.metadata")
+        case FrameRejectionReason.captureError.rawValue:
+            return L10n.text("diagnostics.rejection.captureError")
+        case FrameRejectionReason.timeout.rawValue:
+            return L10n.text("diagnostics.rejection.timeout")
+        default:
+            return L10n.text("diagnostics.rejection.other")
         }
     }
 

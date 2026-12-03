@@ -15,6 +15,11 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
     public var stageMilliseconds: [String: Int]
     /// 处理阶段丢弃的帧数（P1-5）。
     public var processingDropped: Int
+    /// 拒绝原因分布（NFR-5.3.2）；旧版持久化数据可能缺省。
+    public var rejectionReasons: [String: Int]?
+    /// 实测 phys_footprint 峰值（P1-3）；旧数据可能缺省。
+    public var memoryPeakBytes: Int64?
+    public var memoryBudgetExceeded: Bool?
 
     public init(
         capturedAt: Date = Date(),
@@ -26,7 +31,10 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
         skippedFrames: Int = 0,
         memoryMode: String = CompositionMode.standard.rawValue,
         stageMilliseconds: [String: Int] = [:],
-        processingDropped: Int = 0
+        processingDropped: Int = 0,
+        rejectionReasons: [String: Int] = [:],
+        memoryPeakBytes: Int64? = nil,
+        memoryBudgetExceeded: Bool? = nil
     ) {
         self.capturedAt = capturedAt
         self.tier = tier
@@ -38,6 +46,9 @@ public struct CaptureSessionDiagnostics: Codable, Equatable, Sendable {
         self.memoryMode = memoryMode
         self.stageMilliseconds = stageMilliseconds
         self.processingDropped = processingDropped
+        self.rejectionReasons = rejectionReasons
+        self.memoryPeakBytes = memoryPeakBytes
+        self.memoryBudgetExceeded = memoryBudgetExceeded
     }
 
     /// 有效帧不足 3 视为兜底触发（NFR-5.3.2）。
@@ -119,11 +130,14 @@ public final class DiagnosticsStore: @unchecked Sendable {
     }
 
     /// 记录一次成功出片的拍摄。
-    public func record(_ session: CaptureSessionDiagnostics) {
+    public func record(_ session: CaptureSessionDiagnostics, timedOut: Bool = false) {
         lock.lock()
         captureAttempts += 1
         if session.didFallback {
             fallbackSessions += 1
+        }
+        if timedOut {
+            timeoutSessions += 1
         }
         recentSessions.append(session)
         let overflow = recentSessions.count - AppConfiguration.Diagnostics.recentSessionLimit

@@ -115,7 +115,9 @@ extension NightError {
         case .frameFormatUnconvertible:
             return "error.capture.format"
         case .insufficientFrames:
-            return "error.capture.insufficientFrames"
+            // 2.5.2：有效帧 = 0 时中止并提示「未能获取有效画面」；
+            // 1–2 帧走结果级兜底提示，不经过该错误。
+            return "error.capture.noValidFrames"
         case .insufficientStorage:
             return "error.storage.insufficient"
         case .alignmentFailed, .insufficientValidFrames:

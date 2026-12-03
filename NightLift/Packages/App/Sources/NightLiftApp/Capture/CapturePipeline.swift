@@ -45,6 +45,11 @@ struct CaptureOutcome: @unchecked Sendable {
     let stageMilliseconds: [String: Int]
     /// 处理阶段丢弃的帧数（P1-5）。
     let processingDropped: Int
+    /// 实测 phys_footprint 峰值与是否越线（P1-3）。
+    let memoryPeakBytes: Int64
+    let memoryBudgetExceeded: Bool
+    /// 处理阶段是否超时（超时仍尽量出片，P1-1）。
+    let timedOut: Bool
 }
 
 /// 端到端采集编排：计划 → 帧源 → 配准 → 合成 → 增强 → 输出。
@@ -93,10 +98,7 @@ final class CapturePipeline: @unchecked Sendable {
         onCaptureStarted: @escaping @Sendable () -> Void
     ) async throws -> CaptureOutcome {
         // 内存降级先于帧源创建（P1-3）：回退 12MP 时不再按原档位采集。
-        let mode = MemoryDegradationPolicy.mode(
-            tier: request.tier,
-            availableBytes: ProcessMemory.availableBytes()
-        )
+        let mode = Self.resolvedCompositionMode(for: request.tier)
         let workingTier: AppConfiguration.ResolutionTier =
             mode == .fallback12MP ? .twelveMP : request.tier
 
@@ -119,25 +121,14 @@ final class CapturePipeline: @unchecked Sendable {
             format: capabilities.formatCapabilities,
             manualDuration: request.manualDuration
         ))
-        // P2-2：缩放系数先钳制，且结果不得超过原计划帧数。
-        let scale = request.frameCapScale.isFinite
-            ? min(max(request.frameCapScale, 0), 1)
-            : 1
-        let scaledCount = Int((Double(basePlan.frameCount) * scale).rounded())
-        let frameCount = max(
-            AppConfiguration.Diagnostics.fallbackFrameThreshold,
-            min(basePlan.frameCount, scaledCount)
-        )
-        let plan = ExposurePlan(
-            duration: basePlan.duration,
-            frameDuration: basePlan.frameDuration,
-            iso: basePlan.iso,
-            frameCount: frameCount,
-            targetOffsetEV: basePlan.targetOffsetEV,
-            targetExposure: basePlan.targetExposure
-        )
+        let plan = Self.scaledPlan(basePlan, scale: request.frameCapScale)
 
-        // 2. 帧源（TR-3.2.1 / D-1）
+        // 2.5.2：推导 0 帧时直接中止，提示「未能获取有效画面」。
+        guard plan.frameCount > 0 else {
+            throw NightError.insufficientFrames(accepted: 0, planned: 0)
+        }
+
+        // 3. 帧源（TR-3.2.1 / D-1）
         let channel = capabilities.captureChannel(for: workingTier)
         let source: FrameSource
         switch channel {
@@ -159,8 +150,12 @@ final class CapturePipeline: @unchecked Sendable {
             throw NightError.gpuPipelineCreationFailed(reason: "compositionInit")
         }
 
-        // 3. 采集 + 流式合成：边收边处理，只常驻参考帧与当前帧（P0-1）。
+        // P1-3：在关键节点采样 phys_footprint，记录真实峰值。
+        var memorySampler = CaptureMemorySampler(tier: workingTier)
+
+        // 4. 采集 + 流式合成：边收边处理，只常驻参考帧与当前帧（P0-1）。
         try await source.start()
+        memorySampler.sample("captureStart")
         onCaptureStarted()
 
         let captureStart = Date()
@@ -184,7 +179,6 @@ final class CapturePipeline: @unchecked Sendable {
             precision: mode == .standard ? .float16 : .uint8,
             weightScale: mode == .standard ? 1 : 1 / Float(max(1, plan.frameCount))
         )
-        let segmentedSplit = max(1, (plan.frameCount - 1) / 2)
 
         var iterator = source.frames.makeAsyncIterator()
         var reference: CVPixelBuffer?
@@ -195,19 +189,29 @@ final class CapturePipeline: @unchecked Sendable {
         var validFrameCount = 0
         var nonReferenceIndex = 0
         var processingDropped = 0
+        var pipelineRejections: [FrameRejectionReason: Int] = [:]
         var prepareSeconds: Double = 0
+        var convertSeconds: Double = 0
+        var analyzeSeconds: Double = 0
         var mergeSeconds: Double = 0
         var alignSeconds: Double = 0
         var lastFrameAt: Date?
         var mergeLoopStart: Date?
+        var timedOut = false
 
-        func checkProcessingTimeout() throws {
+        /// P1-1：超时不再直接进错误态；记录标志，已有有效帧时降级出片。
+        /// GPU `waitUntilCompleted` / 编码是同步阻塞，无法抢占，只能事后判定。
+        func updateTimeoutFlag() {
             guard let lastFrameAt else { return }
             let elapsed = Date().timeIntervalSince(lastFrameAt)
-            if elapsed > processingStartLimit {
-                throw NightError.compositionTimeout(
-                    elapsedSeconds: elapsed,
-                    limitSeconds: processingStartLimit
+            guard elapsed > processingStartLimit else { return }
+            if !timedOut {
+                timedOut = true
+                Logger.shared.warning(
+                    "处理超时：\(Int((elapsed * 1000).rounded()))ms / "
+                        + "\(Int((processingStartLimit * 1000).rounded()))ms，"
+                        + "已合成 \(validFrameCount) 帧，尝试降级出片",
+                    category: "capture"
                 )
             }
         }
@@ -218,10 +222,13 @@ final class CapturePipeline: @unchecked Sendable {
             lastFrameAt = Date()
 
             if reference == nil {
-                let prepareStart = Date()
+                let convertStart = Date()
                 let rawReference = try pixelBufferConverter.bgra(from: frame.pixelBuffer)
                 let buffer = try resizedIfNeeded(rawReference, to: workingTier)
                 reference = buffer
+                convertSeconds += Date().timeIntervalSince(convertStart)
+
+                let analyzeStart = Date()
                 referenceMean = FrameColorStatistics.meanColor(of: buffer)
                 sharpnessGate = SharpnessGate()
                 validFrameCount = 1
@@ -233,12 +240,16 @@ final class CapturePipeline: @unchecked Sendable {
                     in: buffer,
                     orientation: orientation
                 ).map(\.boundingBox)
+                analyzeSeconds += Date().timeIntervalSince(analyzeStart)
+
+                let prepareStart = Date()
                 activeSession = try compositionService.beginComposition(
                     reference: buffer,
                     options: compositionOptions
                 )
                 prepareSeconds = Date().timeIntervalSince(prepareStart)
                 mergeLoopStart = Date()
+                memorySampler.sample("referenceReady")
                 onProgress(CapturePipelineProgress(
                     elapsedSeconds: Date().timeIntervalSince(captureStart),
                     plannedSeconds: plan.duration,
@@ -248,13 +259,24 @@ final class CapturePipeline: @unchecked Sendable {
                 continue
             }
 
+            let convertStart = Date()
             let converted = try pixelBufferConverter.bgra(from: frame.pixelBuffer)
             let buffer = try resizedIfNeeded(converted, to: workingTier)
+            convertSeconds += Date().timeIntervalSince(convertStart)
+
+            let preAlignAnalyzeStart = Date()
             let sharpness = SharpnessMetric.laplacianVariance(pixelBuffer: buffer) ?? 0
             guard sharpnessGate.evaluate(sharpness: sharpness) else {
+                analyzeSeconds += Date().timeIntervalSince(preAlignAnalyzeStart)
+                pipelineRejections[.sharpness, default: 0] += 1
                 processingDropped += 1
+                Logger.shared.warning(
+                    "锐度不足，丢弃当前帧（\(processingDropped)）：laplacian=\(sharpness)",
+                    category: "capture"
+                )
                 continue
             }
+            analyzeSeconds += Date().timeIntervalSince(preAlignAnalyzeStart)
 
             let alignment: AlignmentResult
             let alignStart = Date()
@@ -265,6 +287,7 @@ final class CapturePipeline: @unchecked Sendable {
                 )
             } catch {
                 alignSeconds += Date().timeIntervalSince(alignStart)
+                pipelineRejections[.alignment, default: 0] += 1
                 processingDropped += 1
                 Logger.shared.warning(
                     "配准失败，丢弃当前帧（\(processingDropped)）：\(error.localizedDescription)",
@@ -274,6 +297,7 @@ final class CapturePipeline: @unchecked Sendable {
             }
             alignSeconds += Date().timeIntervalSince(alignStart)
 
+            let postAlignAnalyzeStart = Date()
             let mean = FrameColorStatistics.meanColor(of: buffer)
             let gains = exposureNormalizer.gains(
                 referenceMean: referenceMean,
@@ -285,6 +309,8 @@ final class CapturePipeline: @unchecked Sendable {
                 current: buffer,
                 iso: Double(frame.iso)
             ) else {
+                analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
+                pipelineRejections[.mismatch, default: 0] += 1
                 processingDropped += 1
                 Logger.shared.warning(
                     "失配权重计算失败，丢弃当前帧（\(processingDropped)）",
@@ -310,6 +336,19 @@ final class CapturePipeline: @unchecked Sendable {
                 )
             }
 
+            // 逐块权重全零时该帧对结果无贡献，按失配拒帧记账。
+            if weights.allSatisfy({ $0 <= 0 }) {
+                analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
+                pipelineRejections[.zeroWeight, default: 0] += 1
+                processingDropped += 1
+                Logger.shared.warning(
+                    "失配权重全为零，丢弃当前帧（\(processingDropped)）",
+                    category: "capture"
+                )
+                continue
+            }
+            analyzeSeconds += Date().timeIntervalSince(postAlignAnalyzeStart)
+
             // 追加后立即释放该帧缓冲，不再保留全部有效帧。
             try activeSession?.append(CompositionFrame(
                 pixelBuffer: buffer,
@@ -321,19 +360,12 @@ final class CapturePipeline: @unchecked Sendable {
             ))
             nonReferenceIndex += 1
             validFrameCount += 1
+            memorySampler.sample("frame")
 
-            // 分段合成：第一批结束后归一化，作为第二批的参考。
-            if mode == .segmented,
-               nonReferenceIndex == segmentedSplit,
-               nonReferenceIndex < plan.frameCount - 1,
-               let checkpoint = try activeSession?.finish(output: .bgra8) {
-                activeSession = try compositionService.beginComposition(
-                    reference: checkpoint,
-                    options: compositionOptions
-                )
+            updateTimeoutFlag()
+            if timedOut {
+                break
             }
-
-            try checkProcessingTimeout()
             onProgress(CapturePipelineProgress(
                 elapsedSeconds: Date().timeIntervalSince(captureStart),
                 plannedSeconds: plan.duration,
@@ -360,9 +392,13 @@ final class CapturePipeline: @unchecked Sendable {
         let finishStart = Date()
         let composited = try session.finish()
         let finishSeconds = Date().timeIntervalSince(finishStart)
-        mergeSeconds = max(0, mergeLoopSeconds - alignSeconds) + finishSeconds
+        memorySampler.sample("compositionFinished")
+        mergeSeconds = max(
+            0,
+            mergeLoopSeconds - alignSeconds - convertSeconds - analyzeSeconds
+        ) + finishSeconds
         let mergeSecondsExcludingAlign = mergeSeconds
-        try checkProcessingTimeout()
+        updateTimeoutFlag()
 
         let enhanceStart = Date()
         // 5.1 轻量降噪：强度随 ISO 与有效帧数变化（TR-3.5.18 / TR-3.5.19）
@@ -380,9 +416,9 @@ final class CapturePipeline: @unchecked Sendable {
         } else {
             reduced = composited
         }
-        try checkProcessingTimeout()
+        updateTimeoutFlag()
 
-        // 6. 增强参数（3.5.5）
+        // 5. 增强参数（3.5.5）
         let luma = FrameColorStatistics.lumaStats(of: reference!)
         let enhancement = enhancementService.makePlan(EnhancementRequest(
             meanLuma: luma.meanLuma,
@@ -393,8 +429,9 @@ final class CapturePipeline: @unchecked Sendable {
             forcedPreset: request.forcedTonePreset
         ))
         let enhanceSeconds = Date().timeIntervalSince(enhanceStart)
+        memorySampler.sample("enhanced")
 
-        // 7. 12MP 回退时上采样到目标档位，再输出（TR-4.5.2 第 3 步）。
+        // 6. 12MP 回退时上采样到目标档位，再输出（TR-4.5.2 第 2 步）。
         let encodeStart = Date()
         let targetSize = request.tier.pixelSize
         let finalBuffer: CVPixelBuffer
@@ -407,9 +444,9 @@ final class CapturePipeline: @unchecked Sendable {
         } else {
             finalBuffer = reduced
         }
-        try checkProcessingTimeout()
+        updateTimeoutFlag()
 
-        // 8. 输出（3.6）
+        // 7. 输出（3.6）
         let width = CVPixelBufferGetWidth(finalBuffer)
         let height = CVPixelBufferGetHeight(finalBuffer)
         let metadata = PhotoMetadata(
@@ -434,51 +471,42 @@ final class CapturePipeline: @unchecked Sendable {
             enhancement: enhancement
         )
         let encodeSeconds = Date().timeIntervalSince(encodeStart)
-        try checkProcessingTimeout()
+        memorySampler.sample("encoded")
+        updateTimeoutFlag()
 
-        func milliseconds(_ seconds: Double) -> Int {
-            Int((seconds * 1000).rounded())
-        }
-        let stageMilliseconds: [String: Int] = [
-            PerformanceStage.prepare.rawValue: milliseconds(prepareSeconds),
-            PerformanceStage.align.rawValue: milliseconds(alignSeconds),
-            PerformanceStage.merge.rawValue: milliseconds(mergeSecondsExcludingAlign),
-            PerformanceStage.enhance.rawValue: milliseconds(enhanceSeconds),
-            PerformanceStage.encode.rawValue: milliseconds(encodeSeconds)
-        ]
-
-        // 2.5.2 结果级兜底：有效帧 1–2 时明示环境过暗。
-        let degradation: QualityDegradation?
-        if validFrameCount < AppConfiguration.Diagnostics.fallbackFrameThreshold {
-            degradation = .insufficientFrames
-        } else {
-            degradation = MemoryDegradationPolicy.qualityDegradation(for: mode)
-        }
-
-        Logger.shared.info(
-            "拍摄完成：合成 \(validFrameCount)/\(plan.frameCount) 帧，"
-                + "merged=\(stats.merged) rejected=\(stats.rejected) skipped=\(stats.skipped)，"
-                + "处理丢弃=\(processingDropped)，通道=\(channel.rawValue)，"
-                + "预设=\(enhancement.preset.rawValue)，内存模式=\(mode.rawValue)",
-            category: "capture"
+        let stageMilliseconds = Self.stageMilliseconds(
+            prepare: prepareSeconds,
+            convert: convertSeconds,
+            analyze: analyzeSeconds,
+            align: alignSeconds,
+            merge: mergeSecondsExcludingAlign,
+            enhance: enhanceSeconds,
+            encode: encodeSeconds
+        )
+        let degradation = Self.qualityDegradation(
+            validFrameCount: validFrameCount,
+            timedOut: timedOut,
+            mode: mode
         )
 
-        return CaptureOutcome(
+        let rejectionReasons = Self.mergedRejections(
+            stats: stats.rejectionReasons,
+            pipeline: pipelineRejections
+        )
+        return Self.makeOutcome(
             photo: photo,
-            mergedFrames: validFrameCount,
-            plannedFrames: plan.frameCount,
-            preset: enhancement.preset,
-            effectiveGainEV: enhancement.effectiveGainEV,
-            qualityDegradation: degradation,
-            frameStatistics: FrameStatistics(
-                merged: stats.merged,
-                rejected: stats.rejected,
-                skipped: stats.skipped
-            ),
-            channel: channel.rawValue,
-            compositionMode: mode.rawValue,
+            validFrameCount: validFrameCount,
+            plan: plan,
+            enhancement: enhancement,
+            degradation: degradation,
+            stats: stats,
+            rejectionReasons: rejectionReasons,
+            channel: channel,
+            mode: mode,
             stageMilliseconds: stageMilliseconds,
-            processingDropped: processingDropped
+            processingDropped: processingDropped,
+            memorySampler: memorySampler,
+            timedOut: timedOut
         )
     }
 
@@ -518,5 +546,172 @@ final class CapturePipeline: @unchecked Sendable {
         case .right: return .rightMirrored
         default: return exif
         }
+    }
+}
+
+private extension CapturePipeline {
+    static func scaledPlan(_ basePlan: ExposurePlan, scale: Double) -> ExposurePlan {
+        // P2-2：缩放系数先钳制，且结果不得超过原计划帧数。
+        let clamped = scale.isFinite ? min(max(scale, 0), 1) : 1
+        let scaledCount = Int((Double(basePlan.frameCount) * clamped).rounded())
+        // TR-3.3.9 / PRD 817：不足 3 帧不强行凑帧，交给 2.5.2 兜底。
+        let frameCount = max(0, min(basePlan.frameCount, scaledCount))
+        return ExposurePlan(
+            duration: basePlan.duration,
+            frameDuration: basePlan.frameDuration,
+            iso: basePlan.iso,
+            frameCount: frameCount,
+            targetOffsetEV: basePlan.targetOffsetEV,
+            targetExposure: basePlan.targetExposure
+        )
+    }
+
+    static func makeOutcome(
+        photo: OutputPhoto,
+        validFrameCount: Int,
+        plan: ExposurePlan,
+        enhancement: EnhancementPlan,
+        degradation: QualityDegradation?,
+        stats: FrameStreamStats,
+        rejectionReasons: [String: Int],
+        channel: CaptureChannel,
+        mode: CompositionMode,
+        stageMilliseconds: [String: Int],
+        processingDropped: Int,
+        memorySampler: CaptureMemorySampler,
+        timedOut: Bool
+    ) -> CaptureOutcome {
+        let rejectionSummary = rejectionReasons
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ",")
+        Logger.shared.info(
+            "拍摄完成：合成 \(validFrameCount)/\(plan.frameCount) 帧，"
+                + "merged=\(stats.merged) rejected=\(stats.rejected) skipped=\(stats.skipped)，"
+                + "拒绝原因[\(rejectionSummary)]，处理丢弃=\(processingDropped)，通道=\(channel.rawValue)，"
+                + "预设=\(enhancement.preset.rawValue)，内存模式=\(mode.rawValue)，"
+                + "内存峰值=\(memorySampler.peakBytes / 1_048_576)MB/"
+                + "\(memorySampler.budgetBytes / 1_048_576)MB，超时=\(timedOut)",
+            category: "capture"
+        )
+        return CaptureOutcome(
+            photo: photo,
+            mergedFrames: validFrameCount,
+            plannedFrames: plan.frameCount,
+            preset: enhancement.preset,
+            effectiveGainEV: enhancement.effectiveGainEV,
+            qualityDegradation: degradation,
+            frameStatistics: FrameStatistics(
+                merged: stats.merged,
+                rejected: stats.rejected,
+                skipped: stats.skipped,
+                rejectionReasons: rejectionReasons
+            ),
+            channel: channel.rawValue,
+            compositionMode: mode.rawValue,
+            stageMilliseconds: stageMilliseconds,
+            processingDropped: processingDropped,
+            memoryPeakBytes: memorySampler.peakBytes,
+            memoryBudgetExceeded: memorySampler.exceeded,
+            timedOut: timedOut
+        )
+    }
+
+    static func stageMilliseconds(
+        prepare: Double,
+        convert: Double,
+        analyze: Double,
+        align: Double,
+        merge: Double,
+        enhance: Double,
+        encode: Double
+    ) -> [String: Int] {
+        func milliseconds(_ seconds: Double) -> Int {
+            Int((seconds * 1000).rounded())
+        }
+        return [
+            PerformanceStage.prepare.rawValue: milliseconds(prepare),
+            PerformanceStage.convert.rawValue: milliseconds(convert),
+            PerformanceStage.analyze.rawValue: milliseconds(analyze),
+            PerformanceStage.align.rawValue: milliseconds(align),
+            PerformanceStage.merge.rawValue: milliseconds(merge),
+            PerformanceStage.enhance.rawValue: milliseconds(enhance),
+            PerformanceStage.encode.rawValue: milliseconds(encode)
+        ]
+    }
+
+    /// 2.5.2：1–2 帧优先提示环境过暗；≥3 帧时超时降级出片。
+    static func qualityDegradation(
+        validFrameCount: Int,
+        timedOut: Bool,
+        mode: CompositionMode
+    ) -> QualityDegradation? {
+        if validFrameCount < AppConfiguration.Diagnostics.fallbackFrameThreshold {
+            return .insufficientFrames
+        }
+        if timedOut {
+            return .processingTimeout
+        }
+        return MemoryDegradationPolicy.qualityDegradation(for: mode)
+    }
+
+    /// 上次实测越线提示优先于可用内存估算。
+    static func resolvedCompositionMode(
+        for tier: AppConfiguration.ResolutionTier
+    ) -> CompositionMode {
+        if let hint = ProcessMemory.consumeDegradationHint() {
+            Logger.shared.warning(
+                "上次拍摄实测内存越线，本次直接使用 \(hint.rawValue)",
+                category: "capture"
+            )
+            return hint
+        }
+        return MemoryDegradationPolicy.mode(
+            tier: tier,
+            availableBytes: ProcessMemory.availableBytes()
+        )
+    }
+
+    static func mergedRejections(
+        stats: [FrameRejectionReason: Int],
+        pipeline: [FrameRejectionReason: Int]
+    ) -> [String: Int] {
+        var merged = stats
+        for (reason, count) in pipeline {
+            merged[reason, default: 0] += count
+        }
+        return merged.reduce(into: [String: Int]()) { result, item in
+            result[item.key.rawValue] = item.value
+        }
+    }
+}
+
+/// 在合成关键节点采样 phys_footprint（P1-3）。
+private struct CaptureMemorySampler {
+    let tier: AppConfiguration.ResolutionTier
+    let budgetBytes: Int64
+    private(set) var peakBytes: Int64 = 0
+    private(set) var exceeded = false
+
+    init(tier: AppConfiguration.ResolutionTier) {
+        self.tier = tier
+        budgetBytes = Int64(
+            AppConfiguration.Memory.peakBudgetMegabytes(for: tier)
+        ) * 1024 * 1024
+    }
+
+    mutating func sample(_ node: String) {
+        let footprint = ProcessMemory.physFootprintBytes()
+        guard footprint > 0 else { return }
+        peakBytes = max(peakBytes, footprint)
+        guard footprint > budgetBytes, !exceeded else { return }
+        exceeded = true
+        ProcessMemory.recordExcess(for: tier)
+        Logger.shared.warning(
+            "phys_footprint 超预算（\(node)）："
+                + "\(footprint / 1_048_576)MB / \(budgetBytes / 1_048_576)MB，"
+                + "已标记下一次拍摄降级",
+            category: "capture"
+        )
     }
 }

@@ -138,6 +138,11 @@ final class CameraViewModel: ObservableObject {
 
     private var currentThermal: ThermalLevel = .nominal
 
+    /// 当前进行中的采集任务，供过热/退出时主动取消。
+    private var captureTask: Task<Void, Never>?
+    /// 进程终止通知观察者。
+    private var terminateObserver: AnyObject?
+
     private static let evCompensationKey = "nightlift.evCompensation"
     private static let resolutionTierKey = "nightlift.resolutionTier"
     private static let tonePresetKey = "nightlift.forcedTonePreset"
@@ -174,6 +179,16 @@ final class CameraViewModel: ObservableObject {
             }
         }
         sessionManager.warmUp()
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.teardown()
+            }
+        }
     }
 
     // MARK: - 控件可用性（TR-3.7.6）
@@ -244,7 +259,8 @@ final class CameraViewModel: ObservableObject {
         )
         let pipeline = capturePipeline
 
-        Task {
+        captureTask = Task {
+            defer { self.captureTask = nil }
             do {
                 let outcome = try await pipeline.capture(request: request) { update in
                     Task { @MainActor [self] in
@@ -265,6 +281,7 @@ final class CameraViewModel: ObservableObject {
                         self.recordShutterResponse()
                     }
                 }
+                performanceMonitor.recordMemoryPeak(bytes: Int(outcome.memoryPeakBytes))
                 recordDiagnostics(for: request, outcome: outcome)
                 presentResult(
                     outcome.photo,
@@ -476,8 +493,11 @@ final class CameraViewModel: ObservableObject {
             skippedFrames: outcome.frameStatistics.skipped,
             memoryMode: outcome.compositionMode,
             stageMilliseconds: outcome.stageMilliseconds,
-            processingDropped: outcome.processingDropped
-        ))
+            processingDropped: outcome.processingDropped,
+            rejectionReasons: outcome.frameStatistics.rejectionReasons,
+            memoryPeakBytes: outcome.memoryPeakBytes,
+            memoryBudgetExceeded: outcome.memoryBudgetExceeded
+        ), timedOut: outcome.timedOut)
     }
 
     // MARK: - 生命周期（P2-8：App 层转交，Capture 不依赖 UIKit）
@@ -488,6 +508,26 @@ final class CameraViewModel: ObservableObject {
 
     func handleAppForeground() {
         sessionManager.handleEnterForeground()
+    }
+
+    /// 过热/退出时主动中止进行中的采集，不产出中间结果。
+    private func abortActiveCapture() {
+        captureTask?.cancel()
+        captureTask = nil
+        progress = CaptureProgress()
+        outputPhoto = nil
+        resultImage = nil
+        resultSaveState = .idle
+        resultError = nil
+        isResultCopied = false
+        phase = .idle
+        errorMessage = nil
+    }
+
+    /// 进程终止前强制中止采集并释放相机硬件句柄。
+    func teardown() {
+        abortActiveCapture()
+        sessionManager.releaseSession()
     }
 
     // MARK: - 会话回调
@@ -570,6 +610,17 @@ final class CameraViewModel: ObservableObject {
             lowPower: lowPower
         )
         loadPolicy = policy
+
+        // 过热到禁止新拍摄档位时，主动中止进行中的采集，避免继续满载发热。
+        if !policy.allowsNewCapture,
+           phase == .capturing || phase == .processing {
+            Logger.shared.warning(
+                "热状态达到 \(thermal.rawValue)，中止当前采集",
+                category: "ui"
+            )
+            abortActiveCapture()
+        }
+
         // 真正写回设备预览帧率，而不只是展示提示（TR-4.7.1）。
         sessionManager.applyPreviewFrameRateLimit(policy.previewFPS)
 

@@ -88,14 +88,6 @@ final class CaptureRoutingTests: XCTestCase {
                 measuredPeakMegabytes: overBudget,
                 completedSteps: [.reduceIntermediatePrecision]
             ),
-            .segmentedComposition
-        )
-        XCTAssertEqual(
-            MemoryBudgetPolicy.nextStep(
-                tier: .twentyFourMP,
-                measuredPeakMegabytes: overBudget,
-                completedSteps: [.reduceIntermediatePrecision, .segmentedComposition]
-            ),
             .fallbackToTwelveMPUpscale
         )
         XCTAssertNil(

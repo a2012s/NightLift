@@ -88,8 +88,9 @@ public enum AppConfiguration {
         /// 各档帧数区间（3.3.2）。
         public static func frameCountRange(for tier: ResolutionTier) -> ClosedRange<Int> {
             switch tier {
-            case .twelveMP: return 3...32
-            case .twentyFourMP: return 3...16
+            // PRD 817：推导 <3 帧不强行凑帧，保留 1–2 帧走 2.5.2 兜底。
+            case .twelveMP: return 1...32
+            case .twentyFourMP: return 1...16
             case .fortyEightMP: return 1...1
             }
         }

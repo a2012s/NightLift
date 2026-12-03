@@ -1,3 +1,4 @@
+import Core
 import XCTest
 @testable import Capture
 
@@ -24,6 +25,17 @@ final class CaptureCapabilityTests: XCTestCase {
         XCTAssertEqual(dim.area, 4032 * 3024)
         XCTAssertEqual(dim.descriptionText, "4032×3024")
         XCTAssertEqual(dim.megapixels, Double(dim.area) / 1_000_000, accuracy: 1e-9)
+    }
+
+    func testFrameStreamStatsRecordsRejectionReasons() {
+        var stats = FrameStreamStats()
+        stats.recordRejection(.exposure)
+        stats.recordRejection(.sharpness)
+        stats.recordRejection(.sharpness)
+
+        XCTAssertEqual(stats.rejected, 3)
+        XCTAssertEqual(stats.rejectionReasons[.exposure], 1)
+        XCTAssertEqual(stats.rejectionReasons[.sharpness], 2)
     }
 
     func testCameraLensClassification() {

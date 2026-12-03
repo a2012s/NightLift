@@ -235,6 +235,33 @@ final class ExposurePlanBuilderTests: XCTestCase {
         XCTAssertEqual(try ExposurePlanBuilder.makePlan(fortyEight).frameCount, 1)
     }
 
+    func testShortManualPlanKeepsOneOrTwoFramesForFallback() throws {
+        // 稳定 + 0.5s/1.0s 手动时长：0.5s 快门对应 1/2 帧，不再抬到 3 帧。
+        let oneFrame = ExposurePlanInput(
+            autoExposureDuration: 1.0 / 25.0,
+            autoISO: 5000,
+            exposureTargetOffset: 0,
+            userEVCompensation: 0,
+            isStable: true,
+            tier: .twelveMP,
+            format: makeFormat(),
+            manualDuration: 0.5
+        )
+        XCTAssertEqual(try ExposurePlanBuilder.makePlan(oneFrame).frameCount, 1)
+
+        let twoFrames = ExposurePlanInput(
+            autoExposureDuration: 1.0 / 25.0,
+            autoISO: 5000,
+            exposureTargetOffset: 0,
+            userEVCompensation: 0,
+            isStable: true,
+            tier: .twelveMP,
+            format: makeFormat(),
+            manualDuration: 1.0
+        )
+        XCTAssertEqual(try ExposurePlanBuilder.makePlan(twoFrames).frameCount, 2)
+    }
+
     func testFrameCountUsesLargerOfFrameDurationAndMinInterval() throws {
         let input = ExposurePlanInput(
             autoExposureDuration: 1.0 / 100.0,

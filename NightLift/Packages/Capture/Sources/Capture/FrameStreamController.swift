@@ -11,8 +11,15 @@ public struct FrameStreamStats: Sendable, Equatable {
     public var rejected: Int = 0
     /// 消费端仍在处理上一帧时被丢弃的帧数（TR-3.2.13）。
     public var skipped: Int = 0
+    /// 拒绝原因分布（NFR-5.3.2）。
+    public var rejectionReasons: [FrameRejectionReason: Int] = [:]
 
     public init() {}
+
+    public mutating func recordRejection(_ reason: FrameRejectionReason) {
+        rejected += 1
+        rejectionReasons[reason, default: 0] += 1
+    }
 }
 
 /// 帧接纳策略（TR-3.3.12 / TR-3.3.13）。
@@ -215,14 +222,19 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
         )
 
         switch decision {
-        case .rejectMissingMetadata, .rejectExposure:
-            _stats.rejected += 1
+        case .rejectMissingMetadata:
+            _stats.recordRejection(.metadata)
+            lock.unlock()
+            logAcceptance("rejected", decision: "\(decision)")
+            return
+        case .rejectExposure:
+            _stats.recordRejection(.exposure)
             lock.unlock()
             logAcceptance("rejected", decision: "\(decision)")
             return
         case .accept:
             guard let pixelBuffer else {
-                _stats.rejected += 1
+                _stats.recordRejection(.captureError)
                 lock.unlock()
                 return
             }
@@ -407,7 +419,7 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         lock.unlock()
 
         if let error {
-            recordRejected(reason: "error=\(error.localizedDescription)")
+            recordRejected(.captureError, reason: "error=\(error.localizedDescription)")
             scheduleNext()
             return
         }
@@ -448,7 +460,7 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         let elapsed = timestamp - (firstTimestamp ?? timestamp)
 
         guard let pixelBuffer else {
-            _stats.rejected += 1
+            _stats.recordRejection(.captureError)
             lock.unlock()
             logAcceptance("rejected", reason: "noPixelBuffer")
             return
@@ -459,8 +471,12 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
             iso: iso,
             elapsedSinceStart: elapsed
         ) {
-        case .rejectMissingMetadata, .rejectExposure:
-            _stats.rejected += 1
+        case .rejectMissingMetadata:
+            _stats.recordRejection(.metadata)
+            lock.unlock()
+            logAcceptance("rejected", reason: "metadata")
+        case .rejectExposure:
+            _stats.recordRejection(.exposure)
             lock.unlock()
             logAcceptance("rejected", reason: "exposure")
         case .accept:
@@ -494,9 +510,9 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         }
     }
 
-    private func recordRejected(reason: String) {
+    private func recordRejected(_ rejection: FrameRejectionReason, reason: String) {
         lock.lock()
-        _stats.rejected += 1
+        _stats.recordRejection(rejection)
         lock.unlock()
         logAcceptance("rejected", reason: reason)
     }

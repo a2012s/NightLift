@@ -4,9 +4,9 @@ import Foundation
 public enum MemoryDegradationStep: String, Sendable, CaseIterable {
     /// 第 1 步：降低合并中间表示精度。
     case reduceIntermediatePrecision
-    /// 第 2 步：分段合成，画质略有下降。
-    case segmentedComposition
-    /// 第 3 步：回退 12MP 多帧合成 + 高质量上采样。
+    /// 第 2 步：回退 12MP 多帧合成 + 高质量上采样。
+    ///
+    /// 分段合成因 rgba16Float 检查点超出分档预算，已从 V1 降级链移除。
     case fallbackToTwelveMPUpscale
 }
 
