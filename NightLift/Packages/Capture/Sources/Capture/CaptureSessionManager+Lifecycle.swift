@@ -286,14 +286,16 @@ extension CaptureSessionManager {
             self.setState(.suspended)
             Logger.shared.info("应用进入后台，释放采集会话", category: "capture.session")
         }
-        scheduleDeepReleaseWhileBackgrounded()
+        scheduleDeepRelease(
+            after: AppConfiguration.Thermal.backgroundReleaseDelaySeconds,
+            preserveSuspended: true
+        )
         emit(.enteredBackground)
     }
 
     /// 应用回到前台时由 App 层调用（TR-3.2.9 / TR-3.2.11）。
     public func handleEnterForeground() {
-        backgroundReleaseWorkItem?.cancel()
-        backgroundReleaseWorkItem = nil
+        cancelDeepRelease()
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.isSuspended = false
@@ -311,25 +313,33 @@ extension CaptureSessionManager {
         emit(.enteredForeground)
     }
 
-    /// 后台停留过久时彻底摘掉 input/output，把相机硬件交还系统。
+    /// 非取景态停留过久时彻底摘除 input/output，把相机硬件交还系统。
     ///
     /// 只 `stopRunning` 仍保留会话对设备的所有权；若 App 被系统长时间挂起，
     /// 残留的占用会让**系统相机**也拿不到设备（黑屏、无法拍摄，只有重启能恢复）。
-    private func scheduleDeepReleaseWhileBackgrounded() {
+    /// 后台与暂停预览两条路径共用该延迟释放，回前台/返回拍摄页前取消即可。
+    private func scheduleDeepRelease(after delay: TimeInterval, preserveSuspended: Bool) {
         backgroundReleaseWorkItem?.cancel()
-        let delay = AppConfiguration.Thermal.backgroundReleaseDelaySeconds
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isSuspended else { return }
+            guard let self else { return }
             Logger.shared.info(
-                "后台停留超过 \(Int(delay)) s，彻底释放相机硬件",
+                "非取景态停留超过 \(Int(delay)) s，彻底释放相机硬件",
                 category: "capture.session"
             )
             self.releaseOnQueue()
-            // releaseOnQueue 会清掉挂起标记，这里保持「后台」语义，回前台走重建。
-            self.isSuspended = true
+            // releaseOnQueue 会清掉挂起标记；后台场景保持「后台」语义，回前台走重建。
+            if preserveSuspended {
+                self.isSuspended = true
+            }
         }
         backgroundReleaseWorkItem = item
         sessionQueue.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// 取消待执行的延迟深度释放。
+    private func cancelDeepRelease() {
+        backgroundReleaseWorkItem?.cancel()
+        backgroundReleaseWorkItem = nil
     }
 
     /// 进入结果页/设置页等非取景界面时暂停取景，避免后台位置继续常驻取景发热（TR-4.7.5）。
@@ -342,6 +352,11 @@ extension CaptureSessionManager {
             self.session.stopRunning()
             self.setState(.stopped)
             Logger.shared.info("非取景界面，暂停预览取景", category: "capture.session")
+            // 停留过久仍未返回时，摘除输入输出交还硬件，避免会话长期占用设备。
+            self.scheduleDeepRelease(
+                after: AppConfiguration.Thermal.backgroundReleaseDelaySeconds,
+                preserveSuspended: false
+            )
         }
     }
 
@@ -349,6 +364,7 @@ extension CaptureSessionManager {
     public func resumePreview() {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.cancelDeepRelease()
             guard !self.isSuspended, !self.isThermalSuspended else { return }
             if self.isConfigured {
                 self.startIfNeeded()

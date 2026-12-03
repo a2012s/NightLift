@@ -127,7 +127,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
         }
         session.commitConfiguration()
         if let device = currentDevice {
-            try? device.unlockForConfiguration()
+            device.unlockForConfiguration()
         }
     }
 
@@ -204,7 +204,7 @@ public final class CaptureSessionManager: @unchecked Sendable {
         session.commitConfiguration()
 
         if let device = currentDevice {
-            try? device.unlockForConfiguration()
+            device.unlockForConfiguration()
         }
         currentDevice = nil
         currentInput = nil
@@ -319,8 +319,9 @@ public final class CaptureSessionManager: @unchecked Sendable {
         addedInputs.append(input)
 
         videoOutput.alwaysDiscardsLateVideoFrames = true
+        let pixelFormat = Self.preferredPixelFormat(for: videoOutput)
         videoOutput.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: pixelFormat)
         ]
         guard session.canAddOutput(videoOutput) else {
             rollback()
@@ -344,6 +345,26 @@ public final class CaptureSessionManager: @unchecked Sendable {
         stateLock.unlock()
         observeSystemPressure(of: device)
         return device
+    }
+
+    /// 优先 BGRA；不可用时回退设备可用的 YUV，避免强加不支持的像素格式。
+    private static func preferredPixelFormat(
+        for output: AVCaptureVideoDataOutput
+    ) -> OSType {
+        let available = output.availableVideoPixelFormatTypes
+        if available.contains(kCVPixelFormatType_32BGRA) {
+            return kCVPixelFormatType_32BGRA
+        }
+        let yuv = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        if available.contains(yuv) {
+            Logger.shared.warning("BGRA 不可用，回退 YUV420 输出", category: "capture.session")
+            return yuv
+        }
+        if let fallback = available.first {
+            Logger.shared.warning("使用设备首个可用像素格式", category: "capture.session")
+            return fallback
+        }
+        return kCVPixelFormatType_32BGRA
     }
 
     /// 探测并缓存当前 format 能力；失败不影响会话运行（TR-3.2.6 / TR-3.2.8）。

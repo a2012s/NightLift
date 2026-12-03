@@ -270,6 +270,8 @@ final class CapturePipeline: @unchecked Sendable {
                 continue
             }
 
+            guard let reference else { continue }
+
             let convertStart = Date()
             let converted = try pixelBufferConverter.bgra(from: frame.pixelBuffer)
             let buffer = try resizedIfNeeded(converted, to: workingTier)
@@ -289,7 +291,7 @@ final class CapturePipeline: @unchecked Sendable {
             let alignStart = Date()
             do {
                 alignment = try alignmentService.align(
-                    reference: reference!,
+                    reference: reference,
                     floating: buffer
                 )
             } catch {
@@ -308,7 +310,7 @@ final class CapturePipeline: @unchecked Sendable {
             )
 
             guard let mismatch = try? mismatchAnalyzer.weights(
-                reference: reference!,
+                reference: reference,
                 current: buffer,
                 iso: Double(frame.iso)
             ) else {
@@ -387,7 +389,7 @@ final class CapturePipeline: @unchecked Sendable {
         let mergeLoopSeconds = mergeLoopStart.map { Date().timeIntervalSince($0) } ?? 0
         let stats = source.stats
 
-        guard reference != nil, let session = activeSession else {
+        guard let reference, let session = activeSession else {
             throw NightError.insufficientFrames(accepted: 0, planned: plan.frameCount)
         }
         guard validFrameCount > 0 else {
@@ -429,7 +431,7 @@ final class CapturePipeline: @unchecked Sendable {
         updateTimeoutFlag()
 
         // 5. 增强参数（3.5.5）
-        let luma = FrameColorStatistics.lumaStats(of: reference!)
+        let luma = FrameColorStatistics.lumaStats(of: reference)
         let enhancement = enhancementService.makePlan(EnhancementRequest(
             meanLuma: luma.meanLuma,
             highlightRatio: luma.highlightRatio,
