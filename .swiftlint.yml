@@ -1,0 +1,48 @@
+# NightLift 静态分析基线（NFR-5.3.6）
+# 只覆盖自有源码；docs/reference 下的第三方参考源码不参与检查。
+
+included:
+  - NightLift/Packages
+
+excluded:
+  - "**/.build"
+  - "**/.swiftpm"
+  - "**/DerivedData"
+
+# 以下规则与既有代码风格冲突或属纯排版约束，不纳入合并门禁。
+disabled_rules:
+  - identifier_name
+  - type_name
+  - trailing_whitespace
+  - vertical_whitespace
+  - trailing_newline
+  - duplicate_imports
+  - todo
+  - void_return
+  - static_over_final_class
+  - non_optional_string_data_conversion
+  - for_where
+  - large_tuple
+  - cyclomatic_complexity
+
+line_length:
+  warning: 180
+  error: 240
+  ignores_comments: true
+  ignores_urls: true
+
+function_body_length:
+  warning: 300
+  error: 400
+
+type_body_length:
+  warning: 700
+  error: 900
+
+file_length:
+  warning: 800
+  error: 1000
+
+function_parameter_count:
+  warning: 15
+  error: 20

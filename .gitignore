@@ -19,7 +19,6 @@ playground.xcworkspace
 # Swift Package Manager
 .build/
 .swiftpm/
-Packages/
 
 # 本地会话产物（Marvis 工作目录）
 temp/
@@ -28,3 +27,46 @@ output/
 # 调试与诊断输出
 *.log
 diagnostics/
+
+# 原型 / 自检截图（本地过程产物，不入库）
+prototype/desk*.png
+prototype/*.shot.png
+.screenshots/
+screenshots/
+
+# 编辑器 / 临时备份
+*.swp
+*.orig
+*.backup
+.vscode/
+.idea/
+
+# 本地环境变量 / 密钥
+.env
+.env.local
+
+# 内部会话交接文档（含本地路径 / 联系方式，不入库）
+HANDOFF.md
+
+# 历史版本 PRD / 早期需求 / 过程材料（仅保留 v1.4 基线，不入库）
+docs/PRD-v1.1.md
+docs/PRD-v1.2.md
+docs/PRD-v1.3.md
+docs/夜景提亮相机*.md
+docs/NightLift-待决策项决策建议.md
+docs/reference/notes/NightLift-参考算法要点.md
+docs/reference/notes/*初稿备份*.md
+reports/夜景提亮相机*.md
+
+# 内部真机验收跟踪清单（未通过项，不随开源公开）
+docs/真机验收清单.md
+
+# GPL-3.0 参考源码（仅本地算法阅读材料，不进入公开提交）
+docs/reference/hdr-plus-swift/
+
+# Logo 候选过程稿（仅保留定稿主 Logo；导出脚本入库）
+assets/logo-1-moon-beam.png
+assets/logo-2-aperture-stars.png
+assets/logo-3-frames-moon.png
+assets/logo-4-wordmark-n.png
+assets/logo-5-aperture-wordmark.png

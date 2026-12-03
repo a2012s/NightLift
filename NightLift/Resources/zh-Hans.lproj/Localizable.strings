@@ -1,0 +1,156 @@
+/* NightLift V1 仅简体中文（NFR-5.2.18）。key 由 NightError.userMessageKey 提供。 */
+
+"error.session.startFailed" = "相机启动失败，请稍后重试";
+"error.session.interrupted" = "相机被其他应用占用，已暂停拍摄";
+"error.session.deviceUnavailable" = "当前设备不支持相机拍摄";
+"error.plan.unsupportedResolution" = "当前镜头不支持该分辨率，已切换到最近可用档位";
+"error.capture.format" = "画面格式异常，请重拍";
+"error.capture.insufficientFrames" = "环境过暗，建议保持手机稳定后重拍";
+"error.alignment.failed" = "未能获取清晰画面，请重试";
+"error.composition.gpu" = "图像处理初始化失败，请重启 App";
+"error.composition.memory" = "设备内存不足，已降低画质，请重试";
+"error.composition.timeout" = "处理超时，请重试";
+"error.output.render" = "成片生成失败，请重拍";
+"error.output.photoPermission" = "未获得相册权限，可前往设置开启";
+"error.output.write" = "保存失败，请检查存储空间后重试";
+"error.storage.insufficient" = "存储空间不足，请清理后重试";
+
+/* 内存降级明示（TR-4.5.2） */
+
+"quality.segmented" = "已启用分段合成，画质略有下降";
+"quality.twelveMP" = "内存不足，已回退 12MP 并上采样";
+
+/* 拍摄页（Step 4） */
+
+"camera.preparing" = "相机准备中";
+"camera.settings" = "设置";
+"camera.grid" = "网格线";
+"camera.flip" = "切换前后置";
+"camera.shutter" = "快门";
+"camera.ev" = "曝光补偿";
+"camera.lens" = "镜头";
+"camera.front.unavailable" = "前置相机不可用，已使用主摄";
+"camera.position.front" = "前置";
+"camera.position.back" = "后置";
+"camera.shutter.ready" = "就绪";
+"camera.shutter.unavailable" = "不可用";
+"camera.shutter.hint" = "轻点拍摄，长按调整时长";
+"camera.ev.hint" = "上下滑动调整曝光补偿";
+
+/* 无障碍（NFR-5.2.1） */
+
+"accessibility.on" = "开启";
+"accessibility.off" = "关闭";
+"accessibility.selected" = "已选择";
+"accessibility.dismissHint" = "轻点关闭提示";
+
+/* 拍摄时长（D-5 / TR-3.3.9） */
+
+"duration.title" = "拍摄时长";
+"duration.auto" = "自动";
+"duration.manualValue" = "%.1f 秒";
+"duration.autoToggle" = "自动时长";
+"duration.section.manual" = "手动时长";
+"duration.footer" = "手动模式仅改变采集总时长，不开放快门、ISO、白平衡调节。";
+
+/* 采集（Step 6 / Step 7） */
+
+"capture.stable" = "已检测到稳定，可获得更亮画面";
+"capture.thermal.fair" = "设备温度上升，可稍作休息";
+"capture.thermal.serious" = "设备较热，画面帧数已减少";
+"capture.thermal.critical" = "设备过热，请等待降温";
+"capture.lowPower" = "低电量模式已开启，已降低帧数与画质";
+"capture.progress.frames" = "已合并 %d/%d 帧";
+"capture.progress.seconds" = "%.1f / %.1f 秒";
+"capture.progress.title" = "拍摄进度";
+"capture.processing" = "正在处理…";
+
+/* 色调预设（Step 10） */
+
+"preset.indoorPortrait" = "室内人像";
+"preset.streetNight" = "街景夜景";
+"preset.backlitSilhouette" = "逆光剪影";
+
+/* 设置页（Step 11） */
+
+"settings.title" = "设置";
+"settings.done" = "完成";
+"settings.done.hint" = "关闭设置并返回拍摄";
+"settings.section.resolution" = "分辨率";
+"settings.tier.label" = "输出档位";
+"settings.tier.footer" = "24MP 清晰度更高，处理时间略长；48MP 暂未开放。";
+"settings.tier.fallback" = "当前镜头最高支持 %@";
+"settings.tier.unavailable" = "当前镜头暂不支持输出档位切换";
+"settings.section.composition" = "构图";
+"settings.grid.toggle" = "网格线";
+"settings.section.tone" = "色调预设";
+"settings.section.status" = "设备状态";"settings.tone.label" = "色调";
+"settings.tone.auto" = "自动";
+"settings.tone.footer" = "自动模式按场景亮度与高光占比选择；也可在此强制指定。";
+"settings.about.version" = "版本 %@";
+
+/* 结果页（Step 13） */
+
+"result.title" = "成片";
+"result.back" = "返回";
+"result.save" = "保存";
+"result.saving" = "保存中…";
+"result.retake" = "重拍";
+"result.retry" = "重试";
+"result.discard.title" = "放弃当前照片？";
+"result.discard.message" = "未保存的成片将被丢弃。";
+"result.discard.confirm" = "放弃";
+"result.discard.cancel" = "继续查看";
+"result.zoom.hint" = "可双指缩放查看细节";
+"result.back.hint" = "返回拍摄页，未保存的成片会先确认";
+"result.retake.hint" = "返回拍摄页重新拍摄";
+"result.retake.keepsSettings" = "保留当前拍摄参数";
+"result.save.hint" = "保存到相册";
+
+/* 权限（Step 5） */
+
+"permission.requesting" = "正在请求相机权限…";
+"permission.camera.title" = "需要相机权限";
+"permission.camera.message" = "NightLift 需要使用相机拍摄夜景照片。请在系统设置中允许访问相机。";
+"permission.openSettings" = "前往设置";
+"permission.back" = "返回";
+
+/* 相册保存降级（Step 5） */
+
+"permission.photo.denied" = "无法保存到相册";
+"permission.photo.message" = "未获得相册权限，可前往设置开启，或复制图片后粘贴到其他应用。";
+"permission.photo.copy" = "复制到剪贴板";
+"permission.photo.copied" = "图片已复制到剪贴板";
+"permission.photo.saved" = "已保存到相册";
+
+/* 诊断与可观测性（NFR-5.3.1 / 5.3.3 / 5.3.6） */
+
+"settings.section.diagnostics" = "诊断";
+"settings.diagnostics.export" = "导出诊断信息";
+"settings.diagnostics.export.hint" = "生成不含图像数据的文本文件，用于问题排查";
+"settings.diagnostics.export.failed" = "诊断信息暂不可用";
+"settings.diagnostics.footer" = "诊断信息仅保存在本机，可随时导出；不含图像、相册路径或地理位置。";
+
+"diagnostics.report.title" = "NightLift 诊断报告";
+"diagnostics.report.generated" = "生成时间：%@";
+"diagnostics.report.app" = "版本：%@ / 系统：%@ / 设备：%@";
+"diagnostics.report.summary" = "拍摄次数：%d；兜底：%d（%.1f%%）；超时：%d（%.1f%%）";
+"diagnostics.report.permissions" = "权限拒绝：%@";
+"diagnostics.report.thermal" = "热状态分布：%@";
+"diagnostics.report.sessions" = "最近拍摄：";
+"diagnostics.report.session.line" = "%@ %@ 合并 %d/%d，拒绝 %d，跳过 %d，模式 %@";
+"diagnostics.report.performance" = "性能：%@";
+"diagnostics.report.logs" = "最近日志：";
+"diagnostics.report.metrics" = "MetricKit 本机文件：%d 个";
+"diagnostics.report.privacy" = "本文件不包含图像、相册路径或地理位置。";
+"diagnostics.report.empty" = "无";
+"diagnostics.report.separator" = "；";
+
+"diagnostics.permission.camera" = "相机";
+"diagnostics.permission.photoAdd" = "相册写入";
+
+"diagnostics.thermal.nominal" = "正常";
+"diagnostics.thermal.fair" = "偏热";
+"diagnostics.thermal.serious" = "较热";
+"diagnostics.thermal.critical" = "过热";
+"diagnostics.report.session.stages" = "阶段耗时（ms）：%@";

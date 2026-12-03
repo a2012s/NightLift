@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞上报
+    url: https://github.com/a2012s/NightLift/blob/main/SECURITY.md
+    about: 未披露的安全问题请通过私密安全公告上报，不要发公开 Issue。

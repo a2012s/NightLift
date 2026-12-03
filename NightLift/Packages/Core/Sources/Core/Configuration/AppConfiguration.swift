@@ -1,0 +1,282 @@
+import Foundation
+
+/// 全局参数中心。
+///
+/// 纪律：所有可调数值集中在此，禁止散落到各 Service。数值来源为 PRD v1.4，
+/// 注释中的 `TR-` / `FR-` 编号指向需求条目，`附录 A` 指向《关键参数速查表》。
+/// 修改参数必须同步改 PRD，并在此标注对应条目。
+public enum AppConfiguration {
+
+    // MARK: - 分辨率档位（1.4 / 2.3.1）
+
+    /// 分辨率档位。像素尺寸为该档位原生输出尺寸。
+    public enum ResolutionTier: String, CaseIterable, Identifiable, Sendable {
+        case twelveMP = "12MP"
+        case twentyFourMP = "24MP"
+        case fortyEightMP = "48MP"
+
+        public var id: String { rawValue }
+
+        /// 原生像素尺寸（宽 × 高）。
+        public var pixelSize: (width: Int, height: Int) {
+            switch self {
+            case .twelveMP: return (4032, 3024)
+            case .twentyFourMP: return (5712, 4284)
+            case .fortyEightMP: return (8064, 6048)
+            }
+        }
+
+        public var megapixels: Double {
+            let size = pixelSize
+            return Double(size.width * size.height) / 1_000_000
+        }
+    }
+
+    /// 默认输出档位（FR-1.4.1：默认 24MP）。
+    public static let defaultResolutionTier: ResolutionTier = .twentyFourMP
+
+    /// 默认输出编码（1.4：JPEG 质量 0.9）。见 Output.jpegQuality。
+    public static let defaultOutputIsJPEG = true
+
+    // MARK: - 曝光（2.2.3 / 3.3.2）
+
+    public enum Exposure {
+        /// 曝光补偿范围（2.2.3）。
+        public static let evRange: ClosedRange<Double> = -1.0...2.0
+        /// 曝光补偿默认值（2.2.3）。
+        public static let evDefault: Double = 0.8
+        /// 曝光补偿步进（2.2.3）。
+        public static let evStep: Double = 0.1
+        /// 目标偏移钳制区间（3.3.2）。
+        public static let targetOffsetClampEV: ClosedRange<Double> = -4.0...2.0
+        /// 每帧欠曝余量（3.3.2）。
+        public static let perFrameUnderexposureMarginEV: Double = 0.3
+        /// 手持快门上限系数：t ≤ 3 / 等效焦距（3.3.2）。
+        public static let handheldShutterSafetyFactor: Double = 3.0
+        /// 手持快门绝对上限（3.3.2：min(1/8 s, 3/f)）。
+        public static let handheldShutterCeilingSeconds: Double = 1.0 / 8.0
+        /// 稳定（三脚架/放置）快门上限（3.3.2）。
+        public static let stableShutterCeilingSeconds: Double = 0.5
+        /// 自动时长档位：手持（3.3.2）。
+        public static let handheldDurationPresetsSeconds: [Double] = [3.0, 2.0, 1.0]
+        /// 自动时长档位：稳定（3.3.2）。
+        public static let stableDurationPresetsSeconds: [Double] = [10.0, 6.0, 3.0]
+        /// 帧间曝光容差：快门相对偏差（3.3.3）。
+        public static let frameShutterTolerance: Double = 0.15
+        /// 帧间曝光容差：ISO 相对偏差（3.3.3）。
+        public static let frameISOTolerance: Double = 0.20
+        /// 曝光稳定截止时间：会话开始后 1.5 s（3.3.3）。
+        public static let exposureSettleDeadlineSeconds: Double = 1.5
+        /// 手动时长钳制区间（TR-3.3.9）。D-5 已定稿选项 A：V1 保留手动时长入口。
+        public static let manualDurationClampSeconds: ClosedRange<Double> = 0.5...30.0
+        /// 手动时长步进（TR-3.3.9）。
+        public static let manualDurationStepSeconds: Double = 0.5
+    }
+
+    // MARK: - 稳定性判定（3.3.4）
+
+    public enum Stability {
+        /// 角速度阈值（rad/s）。
+        public static let angularVelocityThreshold: Double = 0.02
+        /// 持续判定时长（s）。
+        public static let holdDurationSeconds: Double = 1.0
+    }
+
+    // MARK: - 帧数与采集（3.3.2 / 2.5.3）
+
+    public enum FramePlan {
+        /// 各档帧数区间（3.3.2）。
+        public static func frameCountRange(for tier: ResolutionTier) -> ClosedRange<Int> {
+            switch tier {
+            case .twelveMP: return 3...32
+            case .twentyFourMP: return 3...16
+            case .fortyEightMP: return 1...1
+            }
+        }
+
+        /// 采集超时 = 计划时长 + 2.0 s（2.5.3）。
+        public static let captureTimeoutPaddingSeconds: Double = 2.0
+
+        /// 24MP 走 photo output（TR-3.2.1），帧间隔目标上限（P0-02 / D-3）。
+        public static let twentyFourMPMaxFrameIntervalSeconds: Double = 0.7
+    }
+
+    // MARK: - 配准与锐度（3.4）
+
+    public enum Alignment {
+        /// 配准降采样比：1/4 线性尺寸（3.4.2）。
+        public static let downsampleScale: Double = 0.25
+        /// 配准合理性阈值：画幅长边 12%（3.4.4）。
+        public static let plausibilityThresholdRatio: Double = 0.12
+        /// 锐度拒绝阈值系数：已见帧中位数 × 0.5（3.4.5）。
+        public static let sharpnessRejectFactor: Double = 0.5
+    }
+
+    // MARK: - 合成与归一化（3.5）
+
+    public enum Composition {
+        /// 失配度块尺寸：1/4 图上 16×16（3.5.2）。
+        public static let mismatchBlockSizeQuarterRes = 16
+
+        /// 鬼影阈值下限：clamp(0.10 + 0.03 × 档数, 0.10, 0.30)（3.5.2）。
+        public static func ghostingLowerBound(isoStops: Double) -> Double {
+            min(max(0.10 + 0.03 * isoStops, 0.10), 0.30)
+        }
+
+        /// 鬼影阈值上限 = 下限 + 0.35（3.5.2）。
+        public static let ghostingUpperBoundOffset: Double = 0.35
+
+        /// 归一化增益钳制区间（3.5.3）。
+        public static let normalizationGainClamp: ClosedRange<Double> = 0.5...2.0
+        /// 归一化均值下限，低于此值放弃归一化（3.5.3）。
+        public static let normalizationMeanFloor: Double = 0.004
+
+        /// 降噪强度倍数，按有效帧数（3.5.19）。
+        public static func denoiseStrengthMultiplier(effectiveFrameCount: Int) -> Double {
+            switch effectiveFrameCount {
+            case 8...: return 1.0
+            case 4...7: return 1.3
+            case 2...3: return 1.8
+            default: return 2.5
+            }
+        }
+    }
+
+    // MARK: - 人脸（4.2）
+
+    public enum Face {
+        /// 人脸检测耗时预算（s），超时即跳过人脸分支（4.2.4）。
+        public static let detectionTimeBudgetSeconds: Double = 0.150
+        /// 人脸框外扩比例（4.2.5）。
+        public static let boxExpansionRatio: Double = 0.10
+        /// 人脸 mask 羽化半径区间（px）（4.2.2）。
+        public static let maskFeatherRadiusPixels: ClosedRange<Double> = 8...16
+    }
+
+    // MARK: - 内存（4.5.1）
+
+    public enum Memory {
+        /// 峰值内存预算（MB），按档位（4.5.1）。
+        public static func peakBudgetMegabytes(for tier: ResolutionTier) -> Int {
+            switch tier {
+            case .twelveMP: return 300
+            case .twentyFourMP: return 450
+            case .fortyEightMP: return 400
+            }
+        }
+
+        /// 累加器字节数（TR-4.5.1，用于预检）。
+        ///
+        /// 累加器为 rgba16Float：RGB 存加权颜色和、A 存权重和（TR-3.5.1），
+        /// 即 4 通道 × 2 字节；24MP 约 196 MB，与 4.5.1 分档表一致。
+        public static func accumulatorBytes(for tier: ResolutionTier) -> Int {
+            let size = tier.pixelSize
+            return size.width * size.height * 4 * MemoryLayout<UInt16>.size
+        }
+    }
+
+    // MARK: - 超时（2.5.3）
+
+    public enum Timeout {
+        /// 处理超时上限（s），按档位与帧数（2.5.3）。
+        public static func processingTimeoutSeconds(for tier: ResolutionTier, frameCount: Int) -> Double {
+            switch tier {
+            case .twelveMP:
+                return min(4.0 + 0.30 * Double(frameCount), 20.0)
+            case .twentyFourMP:
+                return min(6.0 + 0.60 * Double(frameCount), 25.0)
+            case .fortyEightMP:
+                return 6.0
+            }
+        }
+    }
+
+    // MARK: - 存储预检（2.5.5）
+
+    public enum Storage {
+        /// 拍摄前剩余空间检查系数：该档位单张预估体积 × 3（2.5.5）。
+        public static let precheckVolumeFactor: Double = 3.0
+        /// 各档单张预估体积（MB），预检基准（FR-2.5.4），M6 以实测值校准。
+        public static func estimatedSingleShotMegabytes(for tier: ResolutionTier) -> Double {
+            switch tier {
+            case .twelveMP: return 4
+            case .twentyFourMP: return 9
+            case .fortyEightMP: return 18
+            }
+        }
+    }
+
+    // MARK: - 后期增强（3.5.5）
+
+    public enum Enhancement {
+        /// 高光占比自动切换预设的阈值（TR-3.5.22，M3 调参起点）。
+        public static let highlightRatioThreshold: Double = 0.15
+        /// 场景平均亮度低于该值时判为街景夜景（TR-3.5.22，M3 调参起点）。
+        public static let meanLumaThreshold: Double = 0.35
+        /// 降噪强度 ISO 归一化下限。
+        public static let noiseISOFloor: Double = 100
+        /// 降噪强度 ISO 归一化上限。
+        public static let noiseISOCeiling: Double = 3200
+        /// 高 ISO 下的降噪强度基线（CINoiseReduction inputNoiseLevel，M3 调参起点）。
+        public static let noiseMaxStrength: Double = 0.04
+        /// 轻量降噪的锐度保留参数。
+        public static let noiseSharpness: Double = 0.4
+        /// 等效增益追溯使用的中灰参考值（TR-3.5.23）。
+        public static let referenceMidGray: Double = 0.18
+    }
+
+    // MARK: - 输出（3.6.1）
+
+    public enum Output {
+        /// JPEG 编码质量（3.6.1）。
+        public static let jpegQuality: Double = 0.9
+    }
+
+    // MARK: - 结果页（TR-3.2.10）
+
+    public enum Result {
+        /// result 期间进入后台保留未保存成片的时长（TR-3.2.10：10 分钟）。
+        public static let unsavedBackgroundRetentionSeconds: Double = 600
+    }
+
+    // MARK: - 发热（4.7.1）
+
+    public enum Thermal {
+        /// 降级阈值（4.7.1）：fair / serious / critical 分别对应降帧、降档、限流。
+        public static let downgradeLevelsOrdered = ["fair", "serious", "critical"]
+        /// 低电量模式下强制降级（5.2.4）。
+        public static let forceDowngradeInLowPowerMode = true
+    }
+
+    // MARK: - 诊断（5.3）
+
+    public enum Diagnostics {
+        /// 有效帧低于该值视为兜底触发（NFR-5.3.2）。
+        public static let fallbackFrameThreshold: Int = 3
+        /// 最近拍摄诊断保留条数，避免无限增长。
+        public static let recentSessionLimit: Int = 20
+        /// 首次安装包体积预算（NFR-5.4.6，单位 MB）。
+        public static let installSizeBudgetMegabytes: Int = 80
+    }
+
+    // MARK: - 交互（3.7.3）
+
+    public enum Interaction {
+        /// 快门最小点击区（pt）（3.7.3）。
+        public static let shutterMinimumTapArea: Double = 44
+    }
+
+    // MARK: - 相机（3.2）
+
+    public enum Camera {
+        /// 镜头档位（FR-2.1.x）：1× 主摄、0.5× 超广角、2× 为 1× 数字裁切，不切物理镜头。
+        public static let lensFactors: [Double] = [0.5, 1.0, 2.0]
+        public static let defaultLensFactor: Double = 1.0
+        /// 会话预热在后台队列执行，冷启动到可拍 ≤2 s（5.1.1）。
+        public static let coldStartToReadyBudgetSeconds: Double = 2.0
+        /// 快门响应预算（5.1.1）。
+        public static let shutterResponseBudgetSeconds: Double = 0.2
+        /// 镜头切换等待新镜头首帧的上限（TR-4.8.2）。
+        public static let lensSwitchFirstFrameTimeoutSeconds: Double = 2.0
+    }
+}
