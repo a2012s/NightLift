@@ -12,6 +12,8 @@ struct CaptureRequest: Sendable {
     let isStable: Bool
     let lensIdentifier: String
     let forcedTonePreset: TonePreset?
+    /// 滤镜取向（TR-3.5.29）：auto 走场景分流，neutral 等价关闭。
+    let filterSelection: FilterKind
     /// 热状态 / 低电量下的帧数缩放（4.7 / 5.2.4）。
     let frameCapScale: Double
     /// 热治理：严重过热时关闭降噪，省掉一层处理负载。
@@ -432,15 +434,33 @@ final class CapturePipeline: @unchecked Sendable {
 
         // 5. 增强参数（3.5.5）
         let luma = FrameColorStatistics.lumaStats(of: reference)
+        let meanColor = FrameColorStatistics.meanColor(of: reduced)
         let enhancement = enhancementService.makePlan(EnhancementRequest(
             meanLuma: luma.meanLuma,
             highlightRatio: luma.highlightRatio,
             userEV: request.userEV,
             iso: plan.iso,
             effectiveFrameCount: validFrameCount,
-            meanColor: FrameColorStatistics.meanColor(of: reduced),
+            meanColor: meanColor,
             forcedPreset: request.forcedTonePreset
         ))
+
+        // TR-3.5.29 ~ TR-3.5.32：场景分流 + 强度衰减，产出滤镜方案。
+        // 输入全部来自已经算过的量：lumaStats 复用、meanColor 复用、faceBoxes 复用，
+        // 只有肤色占比是新增的一次 64 px 采样渲染（约 1 ms 量级）。
+        let sceneSignals = SceneSignals(
+            meanLuma: luma.meanLuma,
+            highlightRatio: luma.highlightRatio,
+            meanColor: meanColor,
+            faceCount: faceBoxes.count,
+            skinCoverage: FrameColorStatistics.skinCoverage(of: reference)
+        )
+        let filter = FilterPlanBuilder.make(
+            kind: request.filterSelection,
+            signals: sceneSignals,
+            iso: plan.iso,
+            effectiveFrameCount: validFrameCount
+        )
         let enhanceSeconds = Date().timeIntervalSince(enhanceStart)
         memorySampler.sample("enhanced")
 
@@ -481,7 +501,8 @@ final class CapturePipeline: @unchecked Sendable {
         let photo = try outputService.encodeJPEG(
             from: finalBuffer,
             metadata: metadata,
-            enhancement: enhancement
+            enhancement: enhancement,
+            filter: filter
         )
         let encodeSeconds = Date().timeIntervalSince(encodeStart)
         memorySampler.sample("encoded")

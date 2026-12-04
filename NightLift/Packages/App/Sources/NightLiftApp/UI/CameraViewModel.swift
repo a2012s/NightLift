@@ -118,6 +118,15 @@ final class CameraViewModel: ObservableObject {
             UserDefaults.standard.set(value, forKey: Self.tonePresetKey)
         }
     }
+    /// 设置页选择的人像 / 风景滤镜（TR-3.5.29）；`.auto` 走场景分流。
+    @Published var filterSelection: FilterKind {
+        didSet {
+            UserDefaults.standard.set(
+                filterSelection.rawValue,
+                forKey: Self.filterSelectionKey
+            )
+        }
+    }
     @Published var isGridVisible = true
     @Published private(set) var progress = CaptureProgress()
     @Published private(set) var isStable = false
@@ -171,6 +180,7 @@ final class CameraViewModel: ObservableObject {
     private static let evCompensationKey = "nightlift.evCompensation"
     private static let resolutionTierKey = "nightlift.resolutionTier"
     private static let tonePresetKey = "nightlift.forcedTonePreset"
+    private static let filterSelectionKey = "nightlift.filterSelection"
     private static let thermalFairHintKey = "nightlift.thermalFairHintShown"
     private static let manualDurationEnabledKey = "nightlift.manualDurationEnabled"
     private static let manualDurationKey = "nightlift.manualDuration"
@@ -180,6 +190,7 @@ final class CameraViewModel: ObservableObject {
     init(permissionGate: PermissionGate) {
         self.resolutionTier = Self.storedResolutionTier()
         self.forcedTonePreset = Self.storedTonePreset()
+        self.filterSelection = Self.storedFilterSelection()
         self.photoLibrarySaver = PhotoLibrarySaver(permissionGate: permissionGate)
         sessionManager.onStateChange = { [weak self] state in
             Task { @MainActor [weak self] in
@@ -282,6 +293,7 @@ final class CameraViewModel: ObservableObject {
             isStable: isStable,
             lensIdentifier: lens.metadataIdentifier,
             forcedTonePreset: forcedTonePreset,
+            filterSelection: filterSelection,
             frameCapScale: loadPolicy.frameCapScale,
             disableNoiseReduction: loadPolicy.disablesNoiseReduction,
             manualDuration: isManualDurationEnabled ? manualDuration : nil,
@@ -878,6 +890,15 @@ final class CameraViewModel: ObservableObject {
             return nil
         }
         return TonePreset(rawValue: raw)
+    }
+
+    /// 滤镜取向持久化读取；缺失或非法值回落到配置默认值。
+    private static func storedFilterSelection() -> FilterKind {
+        guard let raw = UserDefaults.standard.string(forKey: filterSelectionKey),
+              let kind = FilterKind(rawValue: raw) else {
+            return AppConfiguration.Filter.defaultSelection
+        }
+        return kind
     }
 
     /// 拍摄页时长显示（TR-3.3.9）。

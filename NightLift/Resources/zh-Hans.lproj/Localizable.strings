@@ -97,6 +97,13 @@
 "settings.section.status" = "设备状态";"settings.tone.label" = "色调";
 "settings.tone.auto" = "自动";
 "settings.tone.footer" = "自动模式按场景亮度与高光占比选择；也可在此强制指定。";
+"settings.section.filter" = "滤镜";
+"settings.filter.label" = "滤镜风格";
+"settings.filter.footer" = "自动会按场景分流：检测到人脸走人像（磨皮强度随 ISO 升高自动减弱），白天开阔外景走风景，夜景街景保持中性。";
+"filter.auto" = "自动";
+"filter.neutral" = "关闭";
+"filter.portrait" = "人像";
+"filter.landscape" = "风景";
 "settings.about.version" = "版本 %@";
 "settings.about.buildDate" = "打包时间 %@";
 

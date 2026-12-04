@@ -41,9 +41,14 @@ public final class OutputService: @unchecked Sendable {
     public func makeImage(
         from pixelBuffer: CVPixelBuffer,
         metadata: PhotoMetadata,
-        enhancement: EnhancementPlan? = nil
+        enhancement: EnhancementPlan? = nil,
+        filter: FilterPlan? = nil
     ) throws -> UIImage {
-        let cgImage = try makeCGImage(from: pixelBuffer, enhancement: enhancement)
+        let cgImage = try makeCGImage(
+            from: pixelBuffer,
+            enhancement: enhancement,
+            filter: filter
+        )
         return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
     }
 
@@ -52,9 +57,14 @@ public final class OutputService: @unchecked Sendable {
         from pixelBuffer: CVPixelBuffer,
         metadata: PhotoMetadata,
         enhancement: EnhancementPlan? = nil,
+        filter: FilterPlan? = nil,
         sequence: Int = 1
     ) throws -> OutputPhoto {
-        let cgImage = try makeCGImage(from: pixelBuffer, enhancement: enhancement)
+        let cgImage = try makeCGImage(
+            from: pixelBuffer,
+            enhancement: enhancement,
+            filter: filter
+        )
 
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
@@ -96,7 +106,8 @@ public final class OutputService: @unchecked Sendable {
 
     private func makeCGImage(
         from pixelBuffer: CVPixelBuffer,
-        enhancement: EnhancementPlan?
+        enhancement: EnhancementPlan?,
+        filter: FilterPlan?
     ) throws -> CGImage {
         let input = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = input.extent
@@ -120,9 +131,15 @@ public final class OutputService: @unchecked Sendable {
             "inputPower": 1.0 / 2.2
         ])
 
+        // TR-3.5.29 ~ TR-3.5.31：人像磨皮 / 风景通透与色相分离饱和。
+        // 位置是硬约束——在 gamma 之后（滤波在视觉域做，半径才有意义），
+        // 在抖动之前（抖动一旦被后续滤波平滑，就等于白抖）。
+        // 这里**不能**插入任何 clamp：磨皮 detail 是双极性信号，负半轴必须活到合成完。
+        let filtered = FilterStage.apply(to: gamma, plan: filter)
+
         // TR-3.5.26：限幅饱和度。全局 +S 会把夜景霓虹炸成串色，改用轻饱和度——
         // 未饱和区域提彩度、已接近限幅的区域基本不动，通道溢出由白点钳制兜住。
-        let saturated = gamma.applyingFilter("CIVibrance", parameters: [
+        let saturated = filtered.applyingFilter("CIVibrance", parameters: [
             "inputAmount": plan?.vibrance ?? 0
         ])
 
@@ -137,9 +154,10 @@ public final class OutputService: @unchecked Sendable {
             sharpened = saturated
         }
 
-        // 量化抖动暂时从输出链路摘除：随机纹理链在真机上疑似导致渲染失败。
-        // banding 改善待后续以零全尺寸缓冲的有序抖动（ordered dither）重做。
-        //
+        // TR-3.5.29：暗角。必须落在锐化之后、最终钳制之前——暗角本身就是一次
+        // 空间衰减，提前做会被锐化重新放大边缘。
+        let vignetted = FilterStage.applyVignette(to: sharpened, plan: filter)
+
         // TR-3.5.24 / TR-3.5.25：出 8 位前的最终钳制——上限取曲线白点减去编码余量，
         // 下限取黑位地板。锐化的过冲被这一层收回；余量吸收 YCbCr 转换与 4:2:0
         // 子采样的 ±3 级过冲，否则 250 级的成片解码后会漂到 253。
@@ -149,12 +167,16 @@ public final class OutputService: @unchecked Sendable {
                 - AppConfiguration.Enhancement.outputEncodingHeadroomLevels
         ) / 255.0
         let blackFloor = recipe.blackLiftLevels / 255.0
-        let dithered = sharpened.applyingFilter("CIColorClamp", parameters: [
+        let clamped = vignetted.applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(
                 x: blackFloor, y: blackFloor, z: blackFloor, w: 0
             ),
             "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1)
         ])
+
+        // 有序抖动必须在上面这层钳制之后、量化之前：钳制会把任何越界偏移直接削平，
+        // 先抖后钳等于白抖。这里只按坐标加 ±半个 8 位步长，不分配全尺寸缓冲。
+        let dithered = OrderedDither.apply(to: clamped)
 
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let cgImage = context.createCGImage(
@@ -168,33 +190,6 @@ public final class OutputService: @unchecked Sendable {
             )
         }
         return cgImage
-    }
-
-    /// 在 sRGB 编码域、写入 8 位前叠加微量均匀噪声，抵消量化色阶断层。
-    private static func applyDither(to image: CIImage, extent: CGRect) -> CIImage {
-        guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage?
-            .cropped(to: extent) else {
-            return image
-        }
-
-        // 8 位步长 1/255；抖动峰值取半个步长。随机值从 [0,1] 映射到 ±0.5 步长。
-        let step = 1.0 / 255.0
-        let half = 0.5 * step
-        let noise = random.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: step, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: step, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: step, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputBiasVector": CIVector(x: -half, y: -half, z: -half, w: 0)
-        ])
-
-        let added = image.applyingFilter("CIColorAdd", parameters: [
-            "inputBackgroundImage": noise
-        ])
-        return added.applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
-        ])
     }
 
     private func applyEnhancement(_ plan: EnhancementPlan, to image: CIImage) -> CIImage {

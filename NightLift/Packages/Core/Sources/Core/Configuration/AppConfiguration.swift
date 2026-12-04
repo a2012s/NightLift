@@ -260,6 +260,92 @@ public enum AppConfiguration {
         public static let outputSharpenRadius: Double = 1.1
     }
 
+    // MARK: - 滤镜（TR-3.5.29 ~ TR-3.5.32）
+
+    /// 人像 / 风景滤镜参数。所有「比例」类字段都相对长边或短边归一化，
+    /// 与分辨率档位无关；强度衰减公式见 `FilterStrengthProfile.resolve`。
+    public enum Filter {
+        /// 默认滤镜取向。
+        public static let defaultSelection: FilterKind = .auto
+
+        // MARK: 场景分流
+
+        /// 肤色占比上限：超过即视为背景误判（暖木地板 / 棕色织物），只信人脸框。
+        public static let skinMaskCoverageCeiling: Double = 0.35
+        /// 无脸时判定为人像所需的最小肤色占比。
+        public static let skinCoveragePortraitThreshold: Double = 0.03
+
+        // MARK: 肤色掩码
+
+        /// 肤色 Cb 区间（0…255 域，BT.601）。
+        public static let skinCbRange: ClosedRange<Double> = 77...127
+        /// 肤色 Cr 区间（0…255 域，BT.601）。
+        public static let skinCrRange: ClosedRange<Double> = 133...173
+        /// 肤色亮度下限（0…1）。
+        public static let skinLumaMin: Double = 0.15
+        /// 肤色亮度上限（0…1）。
+        public static let skinLumaMax: Double = 0.90
+        /// 掩码羽化半径（相对长边）。
+        public static let skinMaskFeatherRatio: Double = 0.0020
+        /// 掩码判定过渡带宽度（Cb/Cr 边缘软化的归一化宽度）。
+        public static let skinMaskSoftEdge: Double = 8
+        /// kernel 半径下限（像素），避免低档位分辨率下羽化半径不足 1 px。
+        public static let maskMinimumRadiusPixels: Double = 1.5
+
+        // MARK: 人像
+
+        /// 磨皮细节回贴比例（0.5…0.9，越大越保留毛孔）。
+        public static let portraitSmoothingKeepDetail: Double = 0.72
+        /// base 层高斯半径（相对长边）。
+        public static let portraitSmoothingRadiusRatio: Double = 0.0045
+        /// 掩码内提亮（EV，不越过高光肩部）。
+        public static let portraitFaceLiftEV: Double = 0.10
+        /// 掩码内额外饱和。
+        public static let portraitVibranceBoost: Double = 0.12
+
+        // MARK: 风景
+
+        /// 双半径 USM 的中低频增益。
+        public static let landscapeClarityAmount: Double = 0.22
+        /// Clarity 大半径（相对长边）。
+        public static let landscapeClarityRadiusRatio: Double = 0.0120
+        /// 色相带内饱和增量。
+        public static let landscapeHueSaturationAmount: Double = 0.28
+        /// 蓝天色相中心（度）。
+        public static let skyHueCenter: Double = 220
+        /// 蓝天色相半宽（度）。
+        public static let skyHueHalfWidth: Double = 25
+        /// 绿植色相中心（度）。
+        public static let foliageHueCenter: Double = 120
+        /// 绿植色相半宽（度）。
+        public static let foliageHueHalfWidth: Double = 40
+        /// 色相带羽化宽度（度）。
+        public static let hueFeather: Double = 15
+        /// 暗角强度。
+        public static let landscapeVignetteIntensity: Double = 0.35
+        /// 暗角半径（相对短边）。
+        public static let landscapeVignetteRadius: Double = 1.6
+        /// 夜景街景下的暗角折减系数。
+        public static let nightVignetteScale: Double = 0.6
+        /// 去雾强度（默认 0，夜景不启用）。
+        public static let landscapeDehazeAmount: Double = 0.0
+        /// 允许去雾的 ISO 上限。
+        public static let dehazeMaxISO: Double = 400
+
+        // MARK: 强度衰减
+
+        /// 磨皮满强度的 ISO 上限。
+        public static let portraitISOFullEffect: Double = 800
+        /// 磨皮衰减到下限的 ISO。
+        public static let portraitISOZeroEffect: Double = 3200
+        /// 磨皮满强度所需有效帧数。
+        public static let portraitFrameCountFullEffect: Double = 8
+        /// 人像强度下限（不完全关闭，避免相邻帧跳变）。
+        public static let portraitScaleFloor: Double = 0.30
+        /// 风景强度下限。
+        public static let landscapeScaleFloor: Double = 0.40
+    }
+
     // MARK: - 输出（3.6.1）
 
     public enum Output {

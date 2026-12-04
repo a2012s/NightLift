@@ -15,6 +15,7 @@ struct SettingsView: View {
                 resolutionSection
                 compositionSection
                 toneSection
+                filterSection
                 diagnosticsSection
                 aboutSection
                 if let note = viewModel.degradationNote {
@@ -124,6 +125,27 @@ struct SettingsView: View {
             Text(L10n.text("settings.section.tone"))
         } footer: {
             Text(L10n.text("settings.tone.footer"))
+        }
+    }
+
+    private var filterSection: some View {
+        Section {
+            Picker(
+                L10n.text("settings.filter.label"),
+                selection: Binding(
+                    get: { viewModel.filterSelection },
+                    set: { viewModel.filterSelection = $0 }
+                )
+            ) {
+                ForEach(FilterKind.allCases) { kind in
+                    Text(L10n.text(kind.localizedNameKey)).tag(kind)
+                }
+            }
+            .pickerStyle(.menu)
+        } header: {
+            Text(L10n.text("settings.section.filter"))
+        } footer: {
+            Text(L10n.text("settings.filter.footer"))
         }
     }
 
