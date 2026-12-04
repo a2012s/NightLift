@@ -42,7 +42,7 @@ final class PhotoFilterViewModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var previewImage: UIImage?
     @Published private(set) var originalImage: UIImage?
-    /// 缩略图按滤镜 ID 缓存（12 张一次算完，切分类不再卡）。
+    /// 缩略图按滤镜 ID 缓存；只渲当前分类那一页（见 `renderThumbnails(for:)`）。
     @Published private(set) var thumbnails: [String: UIImage] = [:]
     @Published private(set) var saveState: SaveState = .idle
 
@@ -65,6 +65,10 @@ final class PhotoFilterViewModel: ObservableObject {
     /// 每个分类上次选中的滤镜，切回分类时还原。
     private var lastSelectionByCategory: [FilterPreset.Category: String] = [:]
     private var previewTask: Task<Void, Never>?
+    /// 正在跑的那一批缩略图渲染，用于避免同一分类被重复派发。
+    private var thumbnailTask: Task<Void, Never>?
+    /// 已派发但还没回来的缩略图 ID，防止快速来回切分类时重复渲染同一张。
+    private var inFlightThumbnailIDs: Set<String> = []
 
     init(permissionGate: PermissionGate) {
         self.photoLibrarySaver = PhotoLibrarySaver(permissionGate: permissionGate)
@@ -127,6 +131,9 @@ final class PhotoFilterViewModel: ObservableObject {
         phase = .loading
         saveState = .idle
         previewTask?.cancel()
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        inFlightThumbnailIDs.removeAll()
         thumbnails = [:]
         basePlans = [:]
         lastSelectionByCategory = [:]
@@ -149,6 +156,8 @@ final class PhotoFilterViewModel: ObservableObject {
         let (source, signals) = payload
         self.source = source
 
+        // 方案全量构建：`FilterPlan` 是纯值，构建开销可以忽略；
+        // 真正贵的是缩略图渲染（人像滤镜还要跑人脸检测），那部分按分类懒做。
         let presets = FilterPresetCatalog.allPresets
         var plans: [String: FilterPlan] = [:]
         for preset in presets {
@@ -156,19 +165,11 @@ final class PhotoFilterViewModel: ObservableObject {
         }
         basePlans = plans
 
-        // 缩略图与原图预览一次算完，之后切滤镜只重渲主预览。
-        let assets = await Task.detached(priority: .userInitiated) {
-            () -> (thumbs: [String: UIImage], original: UIImage?) in
-            var thumbs: [String: UIImage] = [:]
-            for preset in presets {
-                guard let plan = plans[preset.id] else { continue }
-                thumbs[preset.id] = try? service.thumbnail(source: source, plan: plan)
-            }
-            return (thumbs, try? service.originalImage(source: source))
+        // 原图预览与分类无关，先单独拿一张。
+        let original = await Task.detached(priority: .userInitiated) {
+            try? service.originalImage(source: source)
         }.value
-
-        thumbnails = assets.thumbs
-        originalImage = assets.original
+        originalImage = original
 
         // 初始分类跟随照片内容：有脸/肤色占比够走人像，否则走风景。
         // 只影响「打开时人在哪一页」，之后完全听用户的。
@@ -182,6 +183,43 @@ final class PhotoFilterViewModel: ObservableObject {
 
         phase = .ready
         renderPreview(debounced: false)
+        renderThumbnails(for: detected)
+    }
+
+    /// 只渲「当前分类」的缩略图。
+    ///
+    /// 目录扩到 18 条后，一次全量预渲染要连跑 18 张（人像那 7 张还各带一次人脸检测），
+    /// 进页面会明显干等；而用户同一时刻只看得到一个分类。所以改成按页懒渲，
+    /// 已渲过的留在 `thumbnails` 里当缓存，切回来时直接命中。
+    private func renderThumbnails(for category: FilterPreset.Category) {
+        guard let source else { return }
+        let missing = FilterPresetCatalog.presets(in: category)
+            .filter { thumbnails[$0.id] == nil && !inFlightThumbnailIDs.contains($0.id) }
+        guard !missing.isEmpty else { return }
+        inFlightThumbnailIDs.formUnion(missing.map(\.id))
+
+        let service = self.service
+        let plans = basePlans
+        thumbnailTask = Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                () -> [String: UIImage] in
+                var result: [String: UIImage] = [:]
+                for preset in missing {
+                    guard let plan = plans[preset.id] else { continue }
+                    result[preset.id] = try? service.thumbnail(source: source, plan: plan)
+                }
+                return result
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            self.inFlightThumbnailIDs.subtract(missing.map(\.id))
+            self.thumbnails.merge(rendered) { _, new in new }
+            self.thumbnailTask = nil
+            // 渲染期间用户可能已经翻到另一页，补渲当前那一页。
+            if self.category != category {
+                self.renderThumbnails(for: self.category)
+            }
+        }
     }
 
     /// 载入失败后由页面回报（选图成功但取不到数据）。
@@ -199,6 +237,8 @@ final class PhotoFilterViewModel: ObservableObject {
         selectionID = restored ?? FilterPresetCatalog.presets(in: category).first?.id
             ?? FilterPresetCatalog.defaultSelection.id
         renderPreview(debounced: false)
+        // 切到哪个分类就渲哪一页，没渲过的缩略图先显示占位块。
+        renderThumbnails(for: category)
     }
 
     func select(_ preset: FilterPreset) {

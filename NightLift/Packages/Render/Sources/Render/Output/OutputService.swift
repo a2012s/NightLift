@@ -234,21 +234,31 @@ public final class OutputService: @unchecked Sendable {
         let blackFloor: Double
         if inputIsLinear {
             let recipe = plan?.recipe ?? StyleRecipe.standard
-            ceiling = (
-                recipe.highlightCeilingLevel
-                    - AppConfiguration.Enhancement.outputEncodingHeadroomLevels
-            ) / 255.0
+            // 暗光场景余量降到 2.5 级：灯芯与反光被 6 级余量压到 244 以下就是一片死白，
+            // 剩下的过冲交给下面的 soft knee 平滑收口。
+            let headroom = plan?.isDarkScene == true
+                ? AppConfiguration.Enhancement.outputEncodingHeadroomLevelsDark
+                : AppConfiguration.Enhancement.outputEncodingHeadroomLevels
+            ceiling = (recipe.highlightCeilingLevel - headroom) / 255.0
             blackFloor = recipe.blackLiftLevels / 255.0
         } else {
             ceiling = 1.0
             blackFloor = 0.0
         }
-        let clamped = vignetted.applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(
-                x: blackFloor, y: blackFloor, z: blackFloor, w: 0
-            ),
-            "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1)
-        ])
+        // 暗光走 soft knee（连续肩部），常规场景维持硬钳——常规场景的高光不集中，
+        // 硬钳的副作用远小于暗部，没必要改掉已经验证过的路径。
+        let clamped: CIImage
+        if inputIsLinear, plan?.isDarkScene == true,
+           let smooth = softKnee(vignetted, floor: blackFloor, ceiling: ceiling) {
+            clamped = smooth
+        } else {
+            clamped = vignetted.applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(
+                    x: blackFloor, y: blackFloor, z: blackFloor, w: 0
+                ),
+                "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1)
+            ])
+        }
         StageDumper.dump(clamped, name: "03_clamped", context: context)
 
         // 有序抖动必须在上面这层钳制之后、量化之前：钳制会把任何越界偏移直接削平，
@@ -281,10 +291,95 @@ public final class OutputService: @unchecked Sendable {
         return cgImage
     }
 
+    /// 黑电平锚定：把 `[anchor, 1]` 拉伸回 `[ramp, 1]`，锚点以下压到斜坡而不是压成 0。
+    ///
+    /// 为什么不用 `CIColorControls inputBrightness`：那是加性平移，会把白点一起顶到
+    /// 超出 1 的位置再靠钳制削平，高光层次直接丢；仿射缩放保住白点。
+    /// 为什么必须有这一步：夜景合成帧的 p2 分位常在 0.07~0.25（灰雾），曲线的首锚点
+    /// 如果压在 0 上，抬黑位动作抬的全是雾，成片就是「亮而不黑」的死灰。
+    ///
+    /// 暗光整改 P0-2 二次调参：只用仿射会把 anchor 以下整段压到 0，曲线黑位地板再把
+    /// 0 统一抬到 7 级——实测成片 p2 = p10 = 7.0、跨度 0，暗部平台化。改成两段：
+    /// anchor 以下按 `ramp / anchor` 压到 `[0, ramp]`（保留 8 级斜坡），anchor 以上
+    /// 按 `(1 - ramp) / (1 - anchor)` 拉到白点，两段在 anchor 处连续、白点仍是 1。
+    private static let anchorKernel = CIColorKernel(source: """
+    kernel vec4 nlAnchorBlack(__sample s, float anchor, float ramp) {
+        vec3 x = max(s.rgb, vec3(0.0));
+        float belowScale = ramp / max(anchor, 0.000001);
+        float aboveScale = (1.0 - ramp) / max(1.0 - anchor, 0.000001);
+        vec3 below = x * vec3(belowScale);
+        vec3 above = vec3(ramp) + (x - vec3(anchor)) * vec3(aboveScale);
+        vec3 y = mix(below, above, step(vec3(anchor), x));
+        return vec4(max(y, vec3(0.0)), 1.0);
+    }
+    """)
+
+    private func anchorBlackLevel(of image: CIImage, plan: EnhancementPlan) -> CIImage {
+        let anchor = min(max(plan.blackLevel, 0), 0.9)
+        guard anchor > 0 else { return image }
+        let ramp = min(max(plan.blackAnchorRamp, 0), 0.5)
+
+        if let kernel = Self.anchorKernel,
+           let anchored = kernel.apply(
+               extent: image.extent,
+               roiCallback: { _, rect in rect },
+               arguments: [image, anchor, ramp]
+           ) {
+            return anchored
+        }
+
+        // kernel 不可用：退回旧的单段仿射（有平台化倾向，但不阻塞出片）。
+        let span = 1 - anchor
+        let bias = -anchor / span
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: span, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: span, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: span, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0)
+        ])
+    }
+
+    /// 暗光输出 ceiling 的 soft knee：`knee` 以上按指数曲线压向 `ceiling`，不再硬撞。
+    ///
+    /// 硬钳为什么不行：暗光片子的高光集中在灯芯与反光，实测 21.4% 像素被钳在 244，
+    /// 一块块的死白比轻微过曝更难看。指数肩部在 `knee` 处连续且斜率为 1（不会出现
+    /// 一道亮边），越靠近 ceiling 压缩越强，永远不越过 ceiling。
+    private static let softKneeKernel = CIColorKernel(source: """
+    kernel vec4 nlSoftKnee(__sample s, float floorValue, float knee, float ceiling) {
+        vec3 x = clamp(s.rgb, vec3(floorValue), vec3(ceiling));
+        vec3 over = max(x - vec3(knee), vec3(0.0));
+        float span = max(ceiling - knee, 0.0001);
+        vec3 shaped = vec3(knee) + vec3(span) * (1.0 - exp(-over / span));
+        vec3 y = mix(x, shaped, step(vec3(knee), x));
+        return vec4(clamp(y, vec3(floorValue), vec3(ceiling)), 1.0);
+    }
+    """)
+
+    private func softKnee(
+        _ image: CIImage,
+        floor blackFloor: Double,
+        ceiling: Double
+    ) -> CIImage? {
+        let kneeLevels = AppConfiguration.Enhancement.outputSoftKneeLevels / 255.0
+        let knee = max(ceiling - kneeLevels, blackFloor)
+        guard let kernel = Self.softKneeKernel else { return nil }
+        return kernel.apply(
+            extent: image.extent,
+            roiCallback: { _, rect in rect },
+            arguments: [image, blackFloor, knee, ceiling]
+        )
+    }
+
     private func applyEnhancement(_ plan: EnhancementPlan, to image: CIImage) -> CIImage {
+        // 暗光整改 P0-2：黑电平锚定。合成帧 p2 分位抬着的灰雾在这一步被挖掉，
+        // 黑点落到 0，后面曲线的首锚点才真正压在黑位上（否则抬黑位抬的是雾）。
+        // 线性光域做仿射（缩放 span + 负偏置），不走 CIExposureAdjust 的乘性增益。
+        let anchored = anchorBlackLevel(of: image, plan: plan)
+
         // TR-3.5.27：保守白平衡。增益来自场景平均色，只吃掉部分偏色，
         // 路灯的暖光、天空的冷调都保留下来，而不是还原成灰白。
-        let balanced = image.applyingFilter("CIColorMatrix", parameters: [
+        let balanced = anchored.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: plan.whiteBalanceGains.x, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 0, y: plan.whiteBalanceGains.y, z: 0, w: 0),
             "inputBVector": CIVector(x: 0, y: 0, z: plan.whiteBalanceGains.z, w: 0),
@@ -292,8 +387,11 @@ public final class OutputService: @unchecked Sendable {
             "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
         ])
 
+        // 暗光整改 P0-1：这里同时叠上合成后亮度归一化增益。用户 EV 与场景补曝是
+        // 「想让这张照片多亮」，归一化增益是「把 1 s / 2 s / 3 s 拉回同一基准」，
+        // 两者都是 EV，合在一起下一次曝光调整完成，避免二次提亮把噪点翻倍。
         let exposed = balanced.applyingFilter("CIExposureAdjust", parameters: [
-            "inputEV": log2(plan.exposureGain)
+            "inputEV": log2(plan.exposureGain * plan.lumaNormalizationGain)
         ])
 
         // TR-3.5.24：曲线前先钳到 [0,1]，让肩部负责滚降而不是在端点被硬裁。

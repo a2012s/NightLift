@@ -80,6 +80,98 @@ final class FilterPresetTests: XCTestCase {
         XCTAssertGreaterThan(ultra.style.clarity, 0.2, "超清自然感必须靠 clarity 拿清晰度")
     }
 
+    /// 新增的 6 条经典滤镜：方向感逐条钉死，防止以后调参把风格调没。
+    func testClassicPresetsKeepTheirDirection() throws {
+        // 黑白两条：全灰 + 不带色相带（灰度下色相带只剩无谓计算）。
+        for id in ["portrait.classic-mono", "landscape.ilford-mono"] {
+            let mono = try XCTUnwrap(FilterPresetCatalog.preset(id: id), "\(id) 必须存在")
+            XCTAssertEqual(mono.style.saturation, -1, accuracy: 1e-9, "\(id) 必须彻底去色")
+            XCTAssertTrue(mono.style.hueAdjustments.isEmpty, "\(id) 是黑白滤镜，不该带色相带")
+            XCTAssertEqual(mono.style.temperature, 0, accuracy: 1e-9, "\(id) 不该有冷暖偏移")
+            XCTAssertFalse(mono.style.needsHueStage, "\(id) 不该跑色相带阶段")
+        }
+
+        let portraitMono = try XCTUnwrap(FilterPresetCatalog.preset(id: "portrait.classic-mono"))
+        XCTAssertGreaterThan(portraitMono.style.clarity, 0.2, "人像黑白要靠 clarity 拿质感")
+        XCTAssertGreaterThan(portraitMono.style.vignetteIntensity, 0.1, "人像黑白要有暗角收边")
+        XCTAssertGreaterThan(
+            portraitMono.style.portrait.smoothingKeepDetail, 0.8,
+            "黑白更显肤质，保留细节必须比彩色人像更多"
+        )
+
+        // 风景黑白要比人像黑白更硬（对比与 clarity 双高）。
+        let landscapeMono = try XCTUnwrap(FilterPresetCatalog.preset(id: "landscape.ilford-mono"))
+        XCTAssertGreaterThan(landscapeMono.style.contrast, portraitMono.style.contrast, "风景黑白应更硬")
+        XCTAssertGreaterThan(landscapeMono.style.clarity, portraitMono.style.clarity, "风景黑白应更锐")
+
+        // 港风复古：暖调 + 偏绿 + 抬黑位 + 暗角。
+        let hk = try XCTUnwrap(FilterPresetCatalog.preset(id: "portrait.hk-retro"))
+        XCTAssertGreaterThan(hk.style.temperature, 0, "港风必须偏暖")
+        XCTAssertLessThan(hk.style.tint, -0.05, "港风的暗部要偏绿")
+        XCTAssertGreaterThan(hk.style.fade, 0.1, "港风必须有胶片抬黑位")
+        XCTAssertGreaterThan(hk.style.vignetteIntensity, 0.15, "港风要有明显暗角")
+
+        // 日系清新：亮 + 低对比 + 抬暗部 + 压高光。
+        let jp = try XCTUnwrap(FilterPresetCatalog.preset(id: "portrait.jp-fresh"))
+        XCTAssertGreaterThan(jp.style.exposureEV, 0.08, "日系必须提亮")
+        XCTAssertLessThan(jp.style.contrast, -0.18, "日系必须低对比")
+        XCTAssertGreaterThan(jp.style.shadowLift, 0.15, "日系必须抬暗部")
+        XCTAssertGreaterThan(
+            jp.style.highlightRecovery, 0.15,
+            "日系靠压高光换取通透，退化会把画面推成一片惨白"
+        )
+
+        // 青橙电影：一条青带压暗、一条橙带提亮，且整体不靠全局饱和堆色。
+        let tealOrange = try XCTUnwrap(
+            FilterPresetCatalog.preset(id: "landscape.teal-orange")
+        )
+        let tealBand = try XCTUnwrap(
+            tealOrange.style.hueAdjustments.first { abs($0.centerDegrees - 200) < 1 },
+            "青橙电影必须有青带"
+        )
+        let orangeBand = try XCTUnwrap(
+            tealOrange.style.hueAdjustments.first { abs($0.centerDegrees - 30) < 1 },
+            "青橙电影必须有橙带"
+        )
+        XCTAssertGreaterThan(tealBand.saturation, 0, "青带要提饱和")
+        XCTAssertLessThan(tealBand.brightness, 0, "青带要压在暗部一侧")
+        XCTAssertGreaterThan(orangeBand.saturation, 0, "橙带要提饱和")
+        XCTAssertGreaterThan(orangeBand.brightness, 0, "橙带要抬在亮部一侧")
+        XCTAssertLessThan(tealOrange.style.saturation, 0, "青橙不该靠全局饱和堆色")
+        XCTAssertGreaterThan(tealOrange.style.contrast, 0.15, "青橙要有电影感对比")
+
+        // 柯达金：整体偏暖、绿往黄里偏。
+        let koda = try XCTUnwrap(FilterPresetCatalog.preset(id: "landscape.koda-gold"))
+        XCTAssertGreaterThan(koda.style.temperature, 0.1, "柯达金必须偏暖")
+        XCTAssertGreaterThan(koda.style.fade, 0, "柯达金要有胶片抬黑位")
+        let greenBand = try XCTUnwrap(
+            koda.style.hueAdjustments.first { abs($0.centerDegrees - 120) < 1 },
+            "柯达金要有绿带"
+        )
+        XCTAssertLessThan(greenBand.hueShiftDegrees, 0, "柯达金要把绿往黄里推")
+    }
+
+    /// 目录扩容后仍要保证两页长度一致、且新滤镜不越界（fade 上限 0.3）。
+    func testExpandedCatalogStaysWithinBounds() {
+        XCTAssertEqual(
+            FilterPresetCatalog.portraitPresets.count,
+            FilterPresetCatalog.landscapePresets.count,
+            "两页滤镜数量应保持对齐，横向条长度才一致"
+        )
+        for preset in FilterPresetCatalog.allPresets {
+            XCTAssertLessThanOrEqual(preset.style.fade, 0.3, "\(preset.id) 的 fade 超出可表达范围")
+            XCTAssertLessThanOrEqual(abs(preset.style.saturation), 1, "\(preset.id) 饱和越界")
+            XCTAssertLessThanOrEqual(preset.style.vignetteIntensity, 1, "\(preset.id) 暗角越界")
+            XCTAssertGreaterThanOrEqual(preset.style.clarity, 0, "\(preset.id) clarity 不应为负")
+            for band in preset.style.hueAdjustments {
+                XCTAssertTrue(
+                    (0..<360).contains(band.centerDegrees),
+                    "\(preset.id) 的色相中心必须在 0..<360"
+                )
+            }
+        }
+    }
+
     func testPortraitPresetsCarrySkinMaskAndLandscapeDoNot() {
         for preset in FilterPresetCatalog.portraitPresets where !preset.isOriginal {
             XCTAssertTrue(preset.style.portrait.skinMaskEnabled, "人像滤镜 \(preset.id) 应启用肤色掩码")

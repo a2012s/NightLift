@@ -39,9 +39,10 @@ final class CompositionTests: XCTestCase {
 
     func testMeanFloorKeepsGainOne() {
         let normalizer = ExposureNormalizer()
+        // 均值下限已降到 1e-3（线性光），此处给远低于下限的值，仍须放弃归一化。
         let gains = normalizer.gains(
             referenceMean: SIMD3(0.2, 0.2, 0.2),
-            frameMean: SIMD3(0.001, 0.002, 0.003)
+            frameMean: SIMD3(0.0002, 0.0003, 0.0004)
         )
         XCTAssertEqual(gains.x, 1, accuracy: 1e-6)
         XCTAssertEqual(gains.y, 1, accuracy: 1e-6)

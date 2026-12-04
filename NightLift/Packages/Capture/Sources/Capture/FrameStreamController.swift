@@ -72,7 +72,7 @@ public struct FrameAcceptancePolicy: Sendable, Equatable {
 
 /// 视频流帧源（TR-3.2.12 / TR-3.2.13）。
 ///
-/// 使用 `.bufferingNewest(0)` 丢弃式背压：消费端仍在处理上一帧时，
+/// 使用 `.bufferingNewest(1)` 背压：缓存 1 帧吸收单帧处理抖动，消费端仍忙时
 /// 新帧 `yield` 返回 `.dropped` 并计入 `skipped`，不阻塞采集回调。
 /// 回调内只做元数据读取与投递，不做任何图像处理。
 public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -111,7 +111,7 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
 
         let pair = AsyncStream<Frame>.makeStream(
             of: Frame.self,
-            bufferingPolicy: .bufferingNewest(0)
+            bufferingPolicy: .bufferingNewest(1)
         )
         self.stream = pair.stream
         self.continuation = pair.continuation
@@ -200,6 +200,18 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
         )
         let iso = Float(min(max(policy.plannedISO, Double(format.minISO)), Double(format.maxISO)))
         device.setExposureModeCustom(duration: exposure, iso: iso, completionHandler: { _ in })
+        lockWhiteBalance(of: device)
+    }
+
+    /// 暗光整改 P0-3：AWB 必须跟着 AE 一起锁。
+    ///
+    /// 夜景多帧合成期间每帧都让白平衡重新收敛一次，等于给同一场景喂进不同色温的帧：
+    /// 合成后暗部会泛红绿斑，且 Render 层只有 `whiteBalanceRetentionStrength=0.25`
+    /// 的保守白平衡，救不回来。这里冻结当前增益（`.locked`）而不是自己算 `.custom`，
+    /// 因为首帧前拿不到可靠的灰世界统计，乱算反而整幅偏色。
+    private func lockWhiteBalance(of device: AVCaptureDevice) {
+        guard device.isWhiteBalanceModeSupported(.locked) else { return }
+        device.whiteBalanceMode = .locked
     }
 
     private func deliver(
@@ -366,7 +378,7 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
 
         let pair = AsyncStream<Frame>.makeStream(
             of: Frame.self,
-            bufferingPolicy: .bufferingNewest(0)
+            bufferingPolicy: .bufferingNewest(1)
         )
         self.stream = pair.stream
         self.continuation = pair.continuation
@@ -604,6 +616,14 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         )
         let iso = Float(min(max(policy.plannedISO, Double(format.minISO)), Double(format.maxISO)))
         device.setExposureModeCustom(duration: exposure, iso: iso, completionHandler: { _ in })
+        lockWhiteBalance(of: device)
+    }
+
+    /// 暗光整改 P0-3：与 `FrameStreamController` 同一口径——照片连拍期间冻结 AWB，
+    /// 否则每张照片各收敛一次白平衡，多帧合成后暗部泛红绿斑。
+    private func lockWhiteBalance(of device: AVCaptureDevice) {
+        guard device.isWhiteBalanceModeSupported(.locked) else { return }
+        device.whiteBalanceMode = .locked
     }
 
     private func logAcceptance(_ outcome: String, reason: String) {

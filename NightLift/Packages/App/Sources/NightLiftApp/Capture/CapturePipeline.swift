@@ -189,7 +189,10 @@ final class CapturePipeline: @unchecked Sendable {
         }
 
         let compositionOptions = CompositionOptions(
-            precision: mode == .standard ? .float16 : .uint8,
+            // 累加器统一用 rgba16Float：rgba8Unorm 在线性暗光域把显示域 ≤0.10 的暗部
+            // rgb 量化到 <0.5/255 而归零（权重 A 通道仍存得住），归一化后成片压成纯黑——
+            // 阶段帧实测 p50=0、近黑 59%。12MP float16 累加器约 98MB，预算 300MB 内可承受。
+            precision: .float16,
             weightScale: mode == .standard ? 1 : 1 / Float(max(1, plan.frameCount))
         )
 
@@ -440,6 +443,10 @@ final class CapturePipeline: @unchecked Sendable {
         // 5. 增强参数（3.5.5）
         let luma = FrameColorStatistics.lumaStats(of: reference)
         let meanColor = FrameColorStatistics.meanColor(of: reduced)
+        // 暗光整改 P0-1/P0-2：合成帧的线性域分位统计。均值/高光比来自参考帧（显示域），
+        // 只够决定预设；「这张照片黑到哪儿、中调到哪儿」必须看合成后的线性帧，
+        // 否则 1 s / 2 s / 3 s 的差异会被当成亮度增益一路带进出片。
+        let toneStatistics = FrameColorStatistics.toneStatistics(of: reduced)
         let enhancement = enhancementService.makePlan(EnhancementRequest(
             meanLuma: luma.meanLuma,
             highlightRatio: luma.highlightRatio,
@@ -447,7 +454,8 @@ final class CapturePipeline: @unchecked Sendable {
             iso: plan.iso,
             effectiveFrameCount: validFrameCount,
             meanColor: meanColor,
-            forcedPreset: request.forcedTonePreset
+            forcedPreset: request.forcedTonePreset,
+            toneStatistics: toneStatistics
         ))
 
         // TR-3.5.29 ~ TR-3.5.32：场景分流 + 强度衰减，产出滤镜方案。
@@ -476,6 +484,17 @@ final class CapturePipeline: @unchecked Sendable {
             "channel": channel.rawValue,
             "mode": mode.rawValue,
             "noiseStrength": noiseStrength,
+            // 帧去向拆解：source* 是视频/照片源在采集回调层的接纳（曝光容差/元数据/捕获错误），
+            // pipeline 是进入处理循环后被锐度/配准/失配/零权重拒掉的帧，skipped 是背压丢弃。
+            // 三者相加才能解释 plannedFrames → validFrames 少掉的帧落在哪道闸。
+            "frames": [
+                "sourceMerged": stats.merged,
+                "sourceRejected": stats.rejected,
+                "sourceSkipped": stats.skipped,
+                "sourceRejections": Dictionary(uniqueKeysWithValues: stats.rejectionReasons.map { ($0.key.rawValue, $0.value) }),
+                "processingDropped": processingDropped,
+                "pipelineRejections": Dictionary(uniqueKeysWithValues: pipelineRejections.map { ($0.key.rawValue, $0.value) })
+            ],
             "signals": [
                 "meanLuma": sceneSignals.meanLuma,
                 "highlightRatio": sceneSignals.highlightRatio,

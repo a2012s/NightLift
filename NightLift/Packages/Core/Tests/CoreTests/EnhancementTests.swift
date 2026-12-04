@@ -40,13 +40,18 @@ final class EnhancementTests: XCTestCase {
             TonePresetSelector.select(meanLuma: 0.6, highlightRatio: 0.05),
             .indoorPortrait
         )
+        // 局部亮块（0.20 / 阈值以下）不触发逆光，仍走室内档。
         XCTAssertEqual(
             TonePresetSelector.select(meanLuma: 0.6, highlightRatio: 0.2),
-            .backlitSilhouette
+            .indoorPortrait
         )
-        // 边界：高光占比达到阈值即逆光；平均亮度等于阈值不算暗。
         XCTAssertEqual(
             TonePresetSelector.select(meanLuma: 0.6, highlightRatio: 0.15),
+            .indoorPortrait
+        )
+        // 高光占比达到阈值（0.22）才判逆光；平均亮度等于阈值不算暗。
+        XCTAssertEqual(
+            TonePresetSelector.select(meanLuma: 0.6, highlightRatio: 0.25),
             .backlitSilhouette
         )
         XCTAssertEqual(

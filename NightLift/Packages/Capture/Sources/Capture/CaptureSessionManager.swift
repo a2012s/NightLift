@@ -486,6 +486,11 @@ public final class CaptureSessionManager: @unchecked Sendable {
                 if device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
+                // 暗光整改 P0-3：采集结束后解冻白平衡，否则下一张照片会沿用
+                // 上一场景冻结的增益，换场景直接偏色。
+                if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                }
                 if let duration = self.frameDuration(for: device, fps: fps) {
                     self.relaxFrameRateCeiling(for: device)
                     device.activeVideoMinFrameDuration = duration

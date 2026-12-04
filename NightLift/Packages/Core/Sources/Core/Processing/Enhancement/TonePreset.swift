@@ -21,8 +21,9 @@ public enum TonePreset: String, Sendable, CaseIterable, Identifiable {
             // 夜景灯芯多：中频再厚一分，肩部略晚起跳但滚降更长。
             return .init(lowMid: 0.245, mid: 0.535, highMid: 0.805)
         case .backlitSilhouette:
-            // 逆光：暗部大幅提升，中段最厚，高光段明显下压。
-            return .init(lowMid: 0.300, mid: 0.585, highMid: 0.820)
+            // 逆光：只让肩部更早滚降，暗部与中调不再厚抬——旧锚点 0.300/0.585/0.820 在
+            // 局部亮背景误判逆光时会把整片抬成高调泛白。中调回到室内/夜景同量级，highMid 略低。
+            return .init(lowMid: 0.265, mid: 0.530, highMid: 0.775)
         }
     }
 

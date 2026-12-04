@@ -44,7 +44,11 @@ public enum AppConfiguration {
         /// 曝光补偿范围（2.2.3）。
         public static let evRange: ClosedRange<Double> = -1.0...2.0
         /// 曝光补偿默认值（2.2.3）。
-        public static let evDefault: Double = 0.8
+        ///
+        /// 0.8 是面向极暗夜景的固定正偏置；在室内 / 有屏幕光源的场景，它会和自动补曝、
+        /// 逆光曲线叠成约 +0.8 EV 的固定提亮（实测 1s 室内成片中位冲到显示域 0.68）。
+        /// 收到 0.35 保留轻夜景倾向，真正的暗光补偿交给自动补曝与用户 EV，避免亮场景泛白。
+        public static let evDefault: Double = 0.35
         /// 曝光补偿步进（2.2.3）。
         public static let evStep: Double = 0.1
         /// 目标偏移钳制区间（3.3.2）。
@@ -62,9 +66,12 @@ public enum AppConfiguration {
         /// 自动时长档位：稳定（3.3.2）。
         public static let stableDurationPresetsSeconds: [Double] = [10.0, 6.0, 3.0]
         /// 帧间曝光容差：快门相对偏差（3.3.3）。
-        public static let frameShutterTolerance: Double = 0.15
+        ///
+        /// 暗光高 ISO（实测 7392）设备实际快门/ISO 漂移大，旧 15% 把正常帧当容差外拒掉；
+        /// 多帧合成有逐通道归一化增益兜底，帧间小幅曝光差可被拉齐，容差放宽到 25%。
+        public static let frameShutterTolerance: Double = 0.25
         /// 帧间曝光容差：ISO 相对偏差（3.3.3）。
-        public static let frameISOTolerance: Double = 0.20
+        public static let frameISOTolerance: Double = 0.30
         /// 曝光稳定截止时间：会话开始后 1.5 s（3.3.3）。
         public static let exposureSettleDeadlineSeconds: Double = 1.5
         /// 手动时长钳制区间（TR-3.3.9）。D-5 已定稿选项 A：V1 保留手动时长入口。
@@ -105,8 +112,12 @@ public enum AppConfiguration {
     // MARK: - 配准与锐度（3.4）
 
     public enum Alignment {
-        /// 配准降采样比：1/4 线性尺寸（3.4.2）。
-        public static let downsampleScale: Double = 0.25
+        /// 配准降采样比：1/2 线性尺寸（3.4.2）。
+        ///
+        /// 暗光整改 P1：原值 1/4（长边 4032 → 1008）在夜景上特征点太少，单应性要么拟合
+        /// 出错误变换、要么直接失败退单位矩阵，等于没配准，叠加后暗部糊成一片。
+        /// 1/2 图（2016 宽）把可用特征点提高到 4 倍；代价是 Vision 输入面积 ×4。
+        public static let downsampleScale: Double = 0.5
         /// 配准合理性阈值：画幅长边 12%（3.4.4）。
         public static let plausibilityThresholdRatio: Double = 0.12
         /// 锐度拒绝阈值系数：已见帧中位数 × 0.5（3.4.5）。
@@ -130,7 +141,12 @@ public enum AppConfiguration {
         /// 归一化增益钳制区间（3.5.3）。
         public static let normalizationGainClamp: ClosedRange<Double> = 0.5...2.0
         /// 归一化均值下限，低于此值放弃归一化（3.5.3）。
-        public static let normalizationMeanFloor: Double = 0.004
+        ///
+        /// 暗光整改 P1：原值 0.004 在夜景上会把「整帧确实很暗」误判成无效帧而放弃归一化，
+        /// 三档时长就再也拉不齐；线性光域 1e-3 已接近 8 位量化噪声的等效亮度，
+        /// 再低才是真的没有信息。同时帧均值改用裁尾稳健统计（`robustMeanColor`），
+        /// 避免路灯/招牌把整帧均值顶高。
+        public static let normalizationMeanFloor: Double = 1e-3
 
         /// 降噪强度倍数，按有效帧数（3.5.19）。
         public static func denoiseStrengthMultiplier(effectiveFrameCount: Int) -> Double {
@@ -211,7 +227,10 @@ public enum AppConfiguration {
 
     public enum Enhancement {
         /// 高光占比自动切换预设的阈值（TR-3.5.22，M3 调参起点）。
-        public static let highlightRatioThreshold: Double = 0.15
+        ///
+        /// 0.15 偏低：画面一侧的屏幕 / 局部亮块占到 18% 就被误判成逆光剪影，启用三档里
+        /// 抬暗部、厚中调最狠的曲线，导致整片泛白。提到 0.22，只有显著亮背景才走逆光档。
+        public static let highlightRatioThreshold: Double = 0.22
         /// 场景平均亮度低于该值时判为街景夜景（TR-3.5.22，M3 调参起点）。
         public static let meanLumaThreshold: Double = 0.35
         /// 降噪强度 ISO 归一化下限。
@@ -227,11 +246,12 @@ public enum AppConfiguration {
         public static let referenceMidGray: Double = 0.18
         /// 暗光自动补曝的目标显示域亮度（0..1，TR-3.5.20 补）。
         /// 平均亮度低于该值时，按差距向中灰回调一档基准增益；用户 EV 仍在此之上叠加微调。
-        public static let autoExposureTargetLuma: Double = 0.40
+        /// 夜景 key 不宜抬到日间中灰（0.40 偏亮，成片易过曝），收到 0.32 保留夜景观感。
+        public static let autoExposureTargetLuma: Double = 0.32
         /// 自动补曝 EV 上限：避免把暗部噪声一起抬爆（与手持快门/ISO 上限共同托底）。
-        public static let autoExposureMaxEV: Double = 0.7
+        public static let autoExposureMaxEV: Double = 0.5
         /// 高光占比达到该阈值时，自动补曝按逆光保护打折，防止亮部炸白。
-        public static let autoExposureHighlightThreshold: Double = 0.10
+        public static let autoExposureHighlightThreshold: Double = 0.08
         /// 逆光/高亮场景下自动补曝的保留比例（其余让给肩部滚降）。
         public static let autoExposureHighlightScale: Double = 0.3
 
@@ -258,7 +278,9 @@ public enum AppConfiguration {
         /// 轻饱和度（`CIVibrance inputAmount`，TR-3.5.26）。
         ///
         /// 夜景满屏霓虹/路灯，全局 +S 必然串色，故改为低饱和提升、已饱和区域少动。
-        public static let vibranceAmount: Double = 0.18
+        /// 二轮阶段帧（暗光杂物箱，ISO 1813）：成片饱和度只剩原生 26%，中低饱和区被降噪抹掉后
+        /// 0.26 仍补不回；提到 0.30 串色上限，把中低饱和色彩补回，已接近限幅的区域由 Vibrance 自行少动。
+        public static let vibranceAmount: Double = 0.30
         /// 保守白平衡保留强度（TR-3.5.27）：只校正该比例的偏色，其余保留环境色温。
         public static let whiteBalanceRetentionStrength: Double = 0.25
         /// 白平衡增益上下限（TR-3.5.27），避免把夜景强行拉成中性灰。
@@ -267,6 +289,78 @@ public enum AppConfiguration {
         public static let outputSharpenAmount: Double = 0.35
         /// 输出轻锐化半径（像素，TR-3.5.28：短半径，避免宽白边）。
         public static let outputSharpenRadius: Double = 1.1
+
+        // MARK: 合成后亮度归一化与黑电平锚定（TR-3.5.20 补，暗光整改 P0）
+
+        /// 合成后中位数亮度的归一化目标（线性光）。
+        ///
+        /// 1 s / 2 s / 3 s 三档实测成片均值相差 20%+：时长被当成亮度增益用了。
+        /// 合成完成后按本值把中位数拉回同一基准，档位差异收敛而整体曝光基调不变。
+        /// 对齐中灰参考 0.18，不再把夜景中位抬到 0.25 的偏亮区间（Night Sight/Prism
+        /// 夜景 key 约 0.12，此处取折中，避免与自动补曝叠加后整体过曝）。
+        public static let lumaTargetMedian: Double = 0.18
+        /// 归一化 EV 上限（±）。只收敛跨档差异，不做场景重曝光。
+        public static let lumaNormalizationMaxEV: Double = 0.5
+        /// 中位数低于该值时放弃归一化：近乎全黑时缩放只会把噪点一起放大。
+        public static let lumaNormalizationMedianFloor: Double = 1e-3
+        /// 黑电平锚点的保守取用比例：只吃掉 p2 分位的一部分，暗部层次留给曲线。
+        public static let lumaBlackAnchorRatio: Double = 0.8
+        /// 黑电平锚点上限（线性光）。0.05 ≈ 显示域 43 级（0.02 时）。
+        ///
+        /// 暗光整改 P0-2 二次调参：0.05 实测把 p2 与 p10 压成同一级（成片 p2 = p10 = 7.0、
+        /// 跨度 0），暗部平台化。上限收到 0.02（≈5/255 的线性段），配合下方
+        /// `lumaBlackRampLevels` 的斜坡，锚点只负责吃掉真灰雾，不再整段抹平。
+        public static let lumaBlackAnchorMax: Double = 0.02
+        /// 锚点以下保留的线性斜坡级数（8 位级数，相对黑位地板）。
+        ///
+        /// 平地化根因：`[anchor, 1] → [0, 1]` 的仿射把 anchor 以下的像素全部压到 0，
+        /// 曲线黑位地板再把 0 抬到 7 级，整片暗部就只剩一个值。锚点以下改为压缩到
+        /// 「黑位地板 + 本值」这条斜坡上，暗部纹理与噪声仍有级差，不再是一块死板。
+        public static let lumaBlackRampLevels: Double = 8
+        /// 暗部（p1）相对 p2 的保守取用比例：锚点取 `min(p2, p1)` 侧，防止 p2 分位被灰雾拉高。
+        public static let lumaBlackAnchorDeepRatio: Double = 0.8
+
+        // MARK: 通道分离降噪（暗光整改 P1-5）
+
+        /// 色度降噪模糊半径下限（像素）。ISO 低时接近纯亮度降噪。
+        public static let chromaDenoiseRadius: Double = 1.6
+        /// 色度降噪模糊半径上限（像素）。色度人眼分辨率低，模糊 3px 不掉细节却能把彩噪抹平。
+        public static let chromaDenoiseMaxRadius: Double = 3.2
+        /// 色度降噪混合强度下限（0…1）。
+        ///
+        /// 三轮阶段帧（ISO 7392）：降噪步把 sat 0.308→0.121、暖调 R-B 0.025→0.001，
+        /// 中低饱和彩色被抹成中性灰，后续 vibrance/白平衡补不回已归零的色度。基线收到 0.32，
+        /// 低中 ISO 保留更多原始彩色，彩噪主要交给半径模糊而非整段替换色度。
+        public static let chromaDenoiseAmount: Double = 0.32
+        /// 色度降噪混合强度上限（0…1）。
+        /// 收到 0.62：高 ISO 仍保留约 38% 原始色度，中调不再被整片抹平；暗部由 darkMax 单独托底。
+        public static let chromaDenoiseMaxAmount: Double = 0.62
+        /// 暗部色度加强的亮度门槛（8 位级数，显示域）。
+        ///
+        /// 实测暗区彩噪仍比中间调高 2.5 倍：同一份 `amount` 对 Y≥40 的区域刚好够用，
+        /// 对更暗的区域则是「看得见的红绿斑」。低于本门槛（含插值过渡带）的像素
+        /// 单独按 `chromaDenoiseDarkAmountBoost` 加码。
+        public static let chromaDenoiseDarkLumaLevels: Double = 40
+        /// 暗部色度加强量（叠加在 ISO 插值出的 `amount` 之上）。
+        /// 提到 0.16：暗部彩噪仍比中调多压一档，但保留比不再压到只剩 12%。
+        public static let chromaDenoiseDarkAmountBoost: Double = 0.16
+        /// 暗部色度混合比上限（0…1）。
+        ///
+        /// 不能沿用 `chromaDenoiseMaxAmount`：高 ISO 时 `amount` 本身就顶在上限，
+        /// 再叠加加强量会被同一个上限吃掉，暗部加强等于没做。留 0.68，暗部仍保留约 32%
+        /// 原始色度，避免暗部仅存的色彩信息被抹成中性灰。
+        public static let chromaDenoiseDarkMaxAmount: Double = 0.68
+
+        // MARK: 暗光输出 ceiling（暗光整改 P0-3 补）
+
+        /// 暗光场景的输出编码余量（级）。
+        ///
+        /// 常规场景留 6 级吸收 YCbCr + 4:2:0 的向上振铃；暗光成片里高光只有灯芯与反光，
+        /// 留 6 级等于把 21.4% 的像素硬钳在 244 以下（实测撞顶率 21.4%）。
+        /// 暗光降到 2.5 级，剩下的过冲交给 soft knee 平滑收口，不再硬撞天花板。
+        public static let outputEncodingHeadroomLevelsDark: Double = 2.5
+        /// soft knee 的起压宽度（级）：从 `ceiling - 本值` 开始按指数曲线压向 ceiling。
+        public static let outputSoftKneeLevels: Double = 10
     }
 
     // MARK: - 滤镜（TR-3.5.29 ~ TR-3.5.32）
@@ -282,7 +376,11 @@ public enum AppConfiguration {
         /// 肤色占比上限：超过即视为背景误判（暖木地板 / 棕色织物），只信人脸框。
         public static let skinMaskCoverageCeiling: Double = 0.35
         /// 无脸时判定为人像所需的最小肤色占比。
-        public static let skinCoveragePortraitThreshold: Double = 0.03
+        ///
+        /// 0.03 过低：暖木地板、棕色织物、粉袋等暖调杂物易越过 3% 被误判成人像，
+        /// 在无人脸框时叠加磨皮/提亮/饱和增益。提到 0.18：真实人像脸+脖颈占比通常
+        /// 高于该值，暖调背景杂物多在 0.03…0.17，不再误判。
+        public static let skinCoveragePortraitThreshold: Double = 0.18
 
         // MARK: 肤色掩码
 
