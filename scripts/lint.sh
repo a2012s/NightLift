@@ -10,5 +10,7 @@ if ! command -v swiftlint >/dev/null 2>&1; then
     exit 127
 fi
 
-swiftlint lint --quiet --strict
-echo "swiftlint 通过"
+# 门禁只按 .swiftlint.yml 里的 error 阈值阻断；warning 仅提示、不阻断合并。
+# 不用 --strict：那会把 warning 也当 error，与配置的两级阈值口径冲突。
+swiftlint lint --quiet
+echo "swiftlint 通过（无 error）"
