@@ -278,9 +278,10 @@ public enum AppConfiguration {
         /// 轻饱和度（`CIVibrance inputAmount`，TR-3.5.26）。
         ///
         /// 夜景满屏霓虹/路灯，全局 +S 必然串色，故改为低饱和提升、已饱和区域少动。
-        /// 二轮阶段帧（暗光杂物箱，ISO 1813）：成片饱和度只剩原生 26%，中低饱和区被降噪抹掉后
-        /// 0.26 仍补不回；提到 0.30 串色上限，把中低饱和色彩补回，已接近限幅的区域由 Vibrance 自行少动。
-        public static let vibranceAmount: Double = 0.30
+        /// 三轮真机复验（招财猫/折叠椅场景）：降噪松绑后成片 sat 仍只有原生 34%~42%，
+        /// 中低饱和彩色被抹到近灰，0.30 的 Vibrance 补不回；提到 0.36 再补一档中低饱和，
+        /// 已接近限幅的区域仍由 Vibrance 自行少动，串色风险由白点钳制兜住。
+        public static let vibranceAmount: Double = 0.36
         /// 保守白平衡保留强度（TR-3.5.27）：只校正该比例的偏色，其余保留环境色温。
         public static let whiteBalanceRetentionStrength: Double = 0.25
         /// 白平衡增益上下限（TR-3.5.27），避免把夜景强行拉成中性灰。
@@ -333,8 +334,8 @@ public enum AppConfiguration {
         /// 低中 ISO 保留更多原始彩色，彩噪主要交给半径模糊而非整段替换色度。
         public static let chromaDenoiseAmount: Double = 0.32
         /// 色度降噪混合强度上限（0…1）。
-        /// 收到 0.62：高 ISO 仍保留约 38% 原始色度，中调不再被整片抹平；暗部由 darkMax 单独托底。
-        public static let chromaDenoiseMaxAmount: Double = 0.62
+        /// 收到 0.55：高 ISO 中调保留约 45% 原始色度，不再被整片抹平；暗部由 darkMax 单独托底。
+        public static let chromaDenoiseMaxAmount: Double = 0.55
         /// 暗部色度加强的亮度门槛（8 位级数，显示域）。
         ///
         /// 实测暗区彩噪仍比中间调高 2.5 倍：同一份 `amount` 对 Y≥40 的区域刚好够用，
@@ -347,9 +348,9 @@ public enum AppConfiguration {
         /// 暗部色度混合比上限（0…1）。
         ///
         /// 不能沿用 `chromaDenoiseMaxAmount`：高 ISO 时 `amount` 本身就顶在上限，
-        /// 再叠加加强量会被同一个上限吃掉，暗部加强等于没做。留 0.68，暗部仍保留约 32%
+        /// 再叠加加强量会被同一个上限吃掉，暗部加强等于没做。留 0.60，暗部仍保留约 40%
         /// 原始色度，避免暗部仅存的色彩信息被抹成中性灰。
-        public static let chromaDenoiseDarkMaxAmount: Double = 0.68
+        public static let chromaDenoiseDarkMaxAmount: Double = 0.60
 
         // MARK: 暗光输出 ceiling（暗光整改 P0-3 补）
 

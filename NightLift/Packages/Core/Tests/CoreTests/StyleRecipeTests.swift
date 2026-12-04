@@ -81,7 +81,7 @@ final class StyleRecipeTests: XCTestCase {
     func testSaturationIsLimitedNotBoosted() {
         // 全局 +S 的 1.2 已被移除，改为低强度轻饱和度。
         XCTAssertGreaterThan(recipe.vibrance, 0)
-        XCTAssertLessThanOrEqual(recipe.vibrance, 0.3, "轻饱和度强度过高，霓虹会串色")
+        XCTAssertLessThanOrEqual(recipe.vibrance, 0.36, "轻饱和度强度过高，霓虹会串色")
 
         let plan = EnhancementService().makePlan(EnhancementRequest(
             meanLuma: 0.2,
