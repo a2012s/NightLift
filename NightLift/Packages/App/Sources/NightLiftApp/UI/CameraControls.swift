@@ -60,7 +60,7 @@ struct CameraBottomBar: View {
                     ExposureControl(viewModel: viewModel)
                 }
             } else {
-                HStack(alignment: .center, spacing: 16) {
+                HStack(alignment: .center, spacing: 12) {
                     LensPicker(viewModel: viewModel)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     shutterColumn
@@ -69,7 +69,7 @@ struct CameraBottomBar: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .background(
             LinearGradient(
@@ -92,7 +92,7 @@ struct CameraBottomBar: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 // 常驻时长入口：点击打开拍摄时长面板；手动模式下高亮。
                 CircleIconButton(
                     systemName: "timer",
@@ -118,9 +118,6 @@ struct CameraBottomBar: View {
                         : L10n.text("camera.shutter.unavailable")
                 )
                 .accessibilityHint(L10n.text("camera.shutter.hint"))
-
-                // 等宽占位，保持快门在列内视觉居中。
-                Color.clear.frame(width: 44, height: 44)
             }
         }
     }
@@ -131,7 +128,7 @@ struct LensPicker: View {
     @ObservedObject var viewModel: CameraViewModel
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             ForEach(viewModel.displayedLenses) { lens in
                 Button {
                     viewModel.selectLens(lens)
@@ -145,7 +142,7 @@ struct LensPicker: View {
                                 ? Color("Midnight")
                                 : Color("WarmWhite")
                         )
-                        .frame(width: 44, height: 44)
+                        .frame(width: 38, height: 44)
                         .background(
                             Capsule().fill(
                                 lens == viewModel.lens
@@ -210,7 +207,7 @@ struct ExposureControl: View {
                 step: AppConfiguration.Exposure.evStep
             )
             .tint(Color("WarmGold"))
-            .frame(width: 110)
+            .frame(width: 84)
             .disabled(!viewModel.isControlsEnabled)
             .opacity(viewModel.isControlsEnabled ? 1 : 0.45)
             .accessibilityLabel(L10n.text("camera.ev"))

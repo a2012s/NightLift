@@ -438,6 +438,7 @@ final class CapturePipeline: @unchecked Sendable {
             userEV: request.userEV,
             iso: plan.iso,
             effectiveFrameCount: validFrameCount,
+            meanColor: FrameColorStatistics.meanColor(of: reduced),
             forcedPreset: request.forcedTonePreset
         ))
         let enhanceSeconds = Date().timeIntervalSince(enhanceStart)

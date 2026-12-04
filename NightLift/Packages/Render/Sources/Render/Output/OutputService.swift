@@ -110,36 +110,119 @@ public final class OutputService: @unchecked Sendable {
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ])
 
-        // TR-3.5.20：曝光调整 → 色调曲线（阴影/高光已含在曲线内）。
-        if let enhancement {
-            image = applyEnhancement(enhancement, to: image)
+        // TR-3.5.20：曝光调整 → 色调曲线（阴影/高光/肩部已含在曲线内）。
+        let plan = enhancement
+        if let plan {
+            image = applyEnhancement(plan, to: image)
         }
 
         let gamma = image.applyingFilter("CIGammaAdjust", parameters: [
             "inputPower": 1.0 / 2.2
         ])
 
+        // TR-3.5.26：限幅饱和度。全局 +S 会把夜景霓虹炸成串色，改用轻饱和度——
+        // 未饱和区域提彩度、已接近限幅的区域基本不动，通道溢出由白点钳制兜住。
+        let saturated = gamma.applyingFilter("CIVibrance", parameters: [
+            "inputAmount": plan?.vibrance ?? 0
+        ])
+
+        // TR-3.5.28：轻锐化。短半径、低强度、只作用亮度通道，避免放大彩噪与宽白边。
+        let sharpened: CIImage
+        if let plan, plan.sharpenAmount > 0 {
+            sharpened = saturated.applyingFilter("CISharpenLuminance", parameters: [
+                "inputSharpness": plan.sharpenAmount,
+                "inputRadius": plan.sharpenRadius
+            ])
+        } else {
+            sharpened = saturated
+        }
+
+        // 量化抖动暂时从输出链路摘除：随机纹理链在真机上疑似导致渲染失败。
+        // banding 改善待后续以零全尺寸缓冲的有序抖动（ordered dither）重做。
+        //
+        // TR-3.5.24 / TR-3.5.25：出 8 位前的最终钳制——上限取曲线白点减去编码余量，
+        // 下限取黑位地板。锐化的过冲被这一层收回；余量吸收 YCbCr 转换与 4:2:0
+        // 子采样的 ±3 级过冲，否则 250 级的成片解码后会漂到 253。
+        let recipe = plan?.recipe ?? StyleRecipe.standard
+        let ceiling = (
+            recipe.highlightCeilingLevel
+                - AppConfiguration.Enhancement.outputEncodingHeadroomLevels
+        ) / 255.0
+        let blackFloor = recipe.blackLiftLevels / 255.0
+        let dithered = sharpened.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(
+                x: blackFloor, y: blackFloor, z: blackFloor, w: 0
+            ),
+            "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1)
+        ])
+
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let cgImage = context.createCGImage(
-                  gamma,
+                  dithered,
                   from: extent,
                   format: .RGBA8,
                   colorSpace: colorSpace
               ) else {
-            throw NightError.renderFailed(reason: "cgImageCreation")
+            throw NightError.renderFailed(
+                reason: "cgImageCreation extent=\(Int(extent.width))x\(Int(extent.height))"
+            )
         }
         return cgImage
     }
 
+    /// 在 sRGB 编码域、写入 8 位前叠加微量均匀噪声，抵消量化色阶断层。
+    private static func applyDither(to image: CIImage, extent: CGRect) -> CIImage {
+        guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage?
+            .cropped(to: extent) else {
+            return image
+        }
+
+        // 8 位步长 1/255；抖动峰值取半个步长。随机值从 [0,1] 映射到 ±0.5 步长。
+        let step = 1.0 / 255.0
+        let half = 0.5 * step
+        let noise = random.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: step, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: step, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: step, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: -half, y: -half, z: -half, w: 0)
+        ])
+
+        let added = image.applyingFilter("CIColorAdd", parameters: [
+            "inputBackgroundImage": noise
+        ])
+        return added.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ])
+    }
+
     private func applyEnhancement(_ plan: EnhancementPlan, to image: CIImage) -> CIImage {
-        let exposed = image.applyingFilter("CIExposureAdjust", parameters: [
+        // TR-3.5.27：保守白平衡。增益来自场景平均色，只吃掉部分偏色，
+        // 路灯的暖光、天空的冷调都保留下来，而不是还原成灰白。
+        let balanced = image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: plan.whiteBalanceGains.x, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: plan.whiteBalanceGains.y, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: plan.whiteBalanceGains.z, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+        ])
+
+        let exposed = balanced.applyingFilter("CIExposureAdjust", parameters: [
             "inputEV": log2(plan.exposureGain)
+        ])
+
+        // TR-3.5.24：曲线前先钳到 [0,1]，让肩部负责滚降而不是在端点被硬裁。
+        // 传感器已饱和的像素必然落在白点上，这是物理上限，不是算法丢弃。
+        let clamped = exposed.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ])
 
         func point(_ x: Double) -> CIVector {
             CIVector(x: x, y: plan.curve.value(at: x))
         }
-        return exposed.applyingFilter("CIToneCurve", parameters: [
+        return clamped.applyingFilter("CIToneCurve", parameters: [
             "inputPoint0": point(0),
             "inputPoint1": point(0.25),
             "inputPoint2": point(0.5),

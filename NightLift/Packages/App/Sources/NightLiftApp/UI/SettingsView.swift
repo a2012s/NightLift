@@ -140,6 +140,9 @@ struct SettingsView: View {
                 Text(L10n.format("settings.about.version", Self.appVersion))
                     .font(.caption)
                     .foregroundStyle(Color("MistGray"))
+                Text(L10n.format("settings.about.buildDate", Self.buildDate))
+                    .font(.caption2)
+                    .foregroundStyle(Color("MistGray").opacity(0.8))
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
@@ -148,5 +151,18 @@ struct SettingsView: View {
 
     private static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    }
+
+    /// 打包时间近似值：取主可执行文件的修改时间（链接/产物生成时刻）。
+    private static var buildDate: String {
+        guard let executableURL = Bundle.main.executableURL,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: executableURL.path),
+              let date = attributes[.modificationDate] as? Date else {
+            return "-"
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        formatter.locale = Locale(identifier: "zh-Hans")
+        return formatter.string(from: date)
     }
 }

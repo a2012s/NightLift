@@ -98,6 +98,7 @@
 "settings.tone.auto" = "自动";
 "settings.tone.footer" = "自动模式按场景亮度与高光占比选择；也可在此强制指定。";
 "settings.about.version" = "版本 %@";
+"settings.about.buildDate" = "打包时间 %@";
 
 /* 结果页（Step 13） */
 

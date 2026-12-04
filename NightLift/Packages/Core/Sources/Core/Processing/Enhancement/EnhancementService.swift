@@ -7,6 +7,8 @@ public struct EnhancementRequest: Sendable, Equatable {
     public let userEV: Double
     public let iso: Double
     public let effectiveFrameCount: Int
+    /// 场景平均色（线性光），供保守白平衡使用（TR-3.5.27）；全 0 表示未统计。
+    public let meanColor: SIMD3<Double>
     /// 设置页强制指定时非 nil（TR-3.5.22）。
     public let forcedPreset: TonePreset?
 
@@ -16,6 +18,7 @@ public struct EnhancementRequest: Sendable, Equatable {
         userEV: Double,
         iso: Double,
         effectiveFrameCount: Int,
+        meanColor: SIMD3<Double> = .zero,
         forcedPreset: TonePreset? = nil
     ) {
         self.meanLuma = meanLuma
@@ -23,6 +26,7 @@ public struct EnhancementRequest: Sendable, Equatable {
         self.userEV = userEV
         self.iso = iso
         self.effectiveFrameCount = effectiveFrameCount
+        self.meanColor = meanColor
         self.forcedPreset = forcedPreset
     }
 }
@@ -36,11 +40,30 @@ public struct EnhancementPlan: Sendable, Equatable {
     public let noiseReductionStrength: Double
     /// 写入 EXIF 的等效提亮增益（EV）。
     public let effectiveGainEV: Double
+    /// 保守白平衡逐通道增益（TR-3.5.27）。
+    public let whiteBalanceGains: SIMD3<Double>
+    /// 轻饱和度强度（TR-3.5.26）。
+    public let vibrance: Double
+    /// 输出轻锐化强度与半径（TR-3.5.28）。
+    public let sharpenAmount: Double
+    public let sharpenRadius: Double
+    /// 配方本体，供诊断与验收核对。
+    public let recipe: StyleRecipe
 
-    /// 管线顺序：曝光调整 → 阴影/高光（曲线内含）→ 色调曲线。
+    /// 管线顺序：白平衡 → 曝光调整 → 钳制到 [0,1] → 色调曲线（含肩部滚降）。
     public func mappedLuma(fromLinear luma: Double) -> Double {
         let exposed = min(max(luma * exposureGain, 0), 1)
         return curve.value(at: exposed)
+    }
+
+    /// 曲线白点对应的 8 位级数（TR-3.5.24 验收口径）。
+    public var highlightCeilingLevel: Double {
+        recipe.publishedLevel(curveOutput: curve.value(at: 1))
+    }
+
+    /// 曲线黑点对应的 8 位级数（TR-3.5.25 验收口径）。
+    public var blackFloorLevel: Double {
+        recipe.publishedLevel(curveOutput: curve.value(at: 0))
     }
 }
 
@@ -55,6 +78,7 @@ public struct EnhancementService: Sendable {
                 meanLuma: request.meanLuma,
                 highlightRatio: request.highlightRatio
             )
+        let recipe = StyleRecipe.standard
         let curve = preset.curve
         let exposureGain = pow(2.0, request.userEV)
 
@@ -70,7 +94,13 @@ public struct EnhancementService: Sendable {
                 iso: request.iso,
                 effectiveFrameCount: request.effectiveFrameCount
             ),
-            effectiveGainEV: effectiveGainEV
+            effectiveGainEV: effectiveGainEV,
+            whiteBalanceGains: WhiteBalanceRetention.conservative
+                .gains(forMeanColor: request.meanColor),
+            vibrance: recipe.vibrance,
+            sharpenAmount: recipe.sharpenAmount,
+            sharpenRadius: recipe.sharpenRadius,
+            recipe: recipe
         )
     }
 }

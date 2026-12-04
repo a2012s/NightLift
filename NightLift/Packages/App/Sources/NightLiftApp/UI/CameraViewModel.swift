@@ -325,6 +325,7 @@ final class CameraViewModel: ObservableObject {
                 if case .compositionTimeout = error {
                     diagnostics.recordTimeout()
                 }
+                Logger.shared.error("成片失败：\(error.domain.rawValue) \(error.contextDescription)", category: "output")
                 errorMessage = L10n.text(error.userMessageKey)
                 phase = error.failureState == .error ? .error : .idle
             } catch is CancellationError {

@@ -11,36 +11,27 @@ public enum TonePreset: String, Sendable, CaseIterable, Identifiable {
     /// 本地化键，由 UI 层解析。
     public var localizedNameKey: String { "preset.\(rawValue)" }
 
-    public var curve: ToneCurve {
+    /// 预设曲线的中段锚点；端点（黑位地板 / 高光白点）由 `StyleRecipe` 统一控制。
+    public var anchors: StyleRecipe.Anchors {
         switch self {
         case .indoorPortrait:
-            // 色温偏暖、肤色优先、高光柔和。
-            return ToneCurve(points: [
-                .init(x: 0.00, y: 0.015),
-                .init(x: 0.25, y: 0.285),
-                .init(x: 0.50, y: 0.560),
-                .init(x: 0.75, y: 0.815),
-                .init(x: 1.00, y: 0.975)
-            ])
+            // 肤色优先、中段平顺、肩部起跳较早。
+            return .init(lowMid: 0.255, mid: 0.520, highMid: 0.780)
         case .streetNight:
-            // 保留灯光饱和、压制点光源、暗部适度提升。
-            return ToneCurve(points: [
-                .init(x: 0.00, y: 0.025),
-                .init(x: 0.20, y: 0.235),
-                .init(x: 0.50, y: 0.560),
-                .init(x: 0.80, y: 0.900),
-                .init(x: 1.00, y: 0.985)
-            ])
+            // 夜景灯芯多：中频再厚一分，肩部略晚起跳但滚降更长。
+            return .init(lowMid: 0.245, mid: 0.535, highMid: 0.805)
         case .backlitSilhouette:
-            // 强高光压制、暗部大幅提升。
-            return ToneCurve(points: [
-                .init(x: 0.00, y: 0.035),
-                .init(x: 0.20, y: 0.315),
-                .init(x: 0.50, y: 0.650),
-                .init(x: 0.80, y: 0.900),
-                .init(x: 1.00, y: 0.955)
-            ])
+            // 逆光：暗部大幅提升，中段最厚，高光段明显下压。
+            return .init(lowMid: 0.300, mid: 0.585, highMid: 0.820)
         }
+    }
+
+    /// 预设曲线。
+    ///
+    /// 三套预设共享 `StyleRecipe.standard` 的五条配方（黑位抬升、高光肩部滚降、
+    /// 白点限幅等），只在 `anchors` 上体现场景差异（TR-3.5.21 / TR-3.5.24 / TR-3.5.25）。
+    public var curve: ToneCurve {
+        StyleRecipe.standard.curve(anchors: anchors)
     }
 }
 

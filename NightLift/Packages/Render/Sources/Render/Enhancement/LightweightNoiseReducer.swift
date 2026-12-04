@@ -36,10 +36,14 @@ public final class LightweightNoiseReducer: NoiseReducer, @unchecked Sendable {
             effectiveFrameCount: effectiveFrameCount
         )
 
+        // TR-3.5.28：细节平衡「中低频厚、最高频收」。
+        // 中低频厚度由色调曲线中段斜率承担，这里只负责把最高频收紧——
+        // 降噪滤镜的 sharpness 保留值下调到 0.28，不让它在颗粒上留边，
+        // 真正的轻锐化留到输出层用短半径 `CISharpenLuminance` 做。
         let input = CIImage(cvPixelBuffer: pixelBuffer)
         let output = input.applyingFilter("CINoiseReduction", parameters: [
             "inputNoiseLevel": strength,
-            "inputSharpness": AppConfiguration.Enhancement.noiseSharpness
+            "inputSharpness": AppConfiguration.Enhancement.noiseHighFrequencySuppression
         ])
 
         let attributes: [String: Any] = [

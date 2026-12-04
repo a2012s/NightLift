@@ -220,10 +220,44 @@ public enum AppConfiguration {
         public static let noiseISOCeiling: Double = 3200
         /// 高 ISO 下的降噪强度基线（CINoiseReduction inputNoiseLevel，M3 调参起点）。
         public static let noiseMaxStrength: Double = 0.04
-        /// 轻量降噪的锐度保留参数。
-        public static let noiseSharpness: Double = 0.4
+        /// 轻量降噪的锐度保留参数（TR-3.5.28：最高频收紧，保留值从 0.4 下调到 0.28，
+        /// 更高频的噪声/伪细节交给多帧平均与轻锐化，而不是降噪滤镜自己留边）。
+        public static let noiseHighFrequencySuppression: Double = 0.28
         /// 等效增益追溯使用的中灰参考值（TR-3.5.23）。
         public static let referenceMidGray: Double = 0.18
+
+        // MARK: 影调风格配方（TR-3.5.24 ~ TR-3.5.28）
+
+        /// 输出链路 gamma 指数，等于 `CIGammaAdjust inputPower = 1/2.2` 的倒数。
+        /// 用于把「目标 8 位级数」反推到色调曲线的作用域取值。
+        public static let outputGammaExponent: Double = 2.2
+        /// 黑位地板（8 位级数，TR-3.5.25：5–10 级，禁止纯黑裁切）。
+        public static let blackLiftLevels: Double = 7
+        /// 黑位抬升允许区间（8 位级数，TR-3.5.25）。
+        public static let blackLiftLevelsRange: ClosedRange<Double> = 5...10
+        /// 高光天花板（8 位级数，TR-3.5.24：曲线白点压到该级数，肩部在下方完成滚降）。
+        public static let highlightCeilingLevel: Double = 250
+        /// 高光裁切预算：>250 级像素占比上限（TR-3.5.24，0.3%）。
+        public static let highlightClippedBudget: Double = 0.003
+        /// 8 位 JPEG 编码余量（级）。
+        ///
+        /// YCbCr 转换 + 4:2:0 色度子采样 + 质量 0.9 的 8×8 DCT 量化会在高对比边缘产生
+        /// 向上振铃：实测白点 250 级出片解码后峰值 253、>250 级占比 2.9%。留 6 级余量
+        /// （曲线白点仍是 250）后实测峰值 ≤250、超预算像素归零。这是编码器特性，
+        /// 与曲线形状无关；改动 JPEG 质量或色度采样方式时须重新标定。
+        public static let outputEncodingHeadroomLevels: Double = 6
+        /// 轻饱和度（`CIVibrance inputAmount`，TR-3.5.26）。
+        ///
+        /// 夜景满屏霓虹/路灯，全局 +S 必然串色，故改为低饱和提升、已饱和区域少动。
+        public static let vibranceAmount: Double = 0.18
+        /// 保守白平衡保留强度（TR-3.5.27）：只校正该比例的偏色，其余保留环境色温。
+        public static let whiteBalanceRetentionStrength: Double = 0.25
+        /// 白平衡增益上下限（TR-3.5.27），避免把夜景强行拉成中性灰。
+        public static let whiteBalanceGainRange: ClosedRange<Double> = 0.88...1.12
+        /// 输出轻锐化强度（`CISharpenLuminance inputSharpness`，TR-3.5.28）。
+        public static let outputSharpenAmount: Double = 0.35
+        /// 输出轻锐化半径（像素，TR-3.5.28：短半径，避免宽白边）。
+        public static let outputSharpenRadius: Double = 1.1
     }
 
     // MARK: - 输出（3.6.1）
