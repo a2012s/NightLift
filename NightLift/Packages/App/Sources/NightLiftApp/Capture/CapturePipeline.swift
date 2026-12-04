@@ -402,6 +402,7 @@ final class CapturePipeline: @unchecked Sendable {
 
         let finishStart = Date()
         let composited = try session.finish()
+        StageDumper.dump(buffer: composited, name: "00a_composited", context: outputService.sharedContext)
         let finishSeconds = Date().timeIntervalSince(finishStart)
         memorySampler.sample("compositionFinished")
         mergeSeconds = max(
@@ -430,6 +431,7 @@ final class CapturePipeline: @unchecked Sendable {
         } else {
             reduced = composited
         }
+        StageDumper.dump(buffer: reduced, name: "00b_reduced", context: outputService.sharedContext)
         updateTimeoutFlag()
 
         // 5. 增强参数（3.5.5）

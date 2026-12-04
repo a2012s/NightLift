@@ -109,13 +109,36 @@ public final class OutputService: @unchecked Sendable {
         enhancement: EnhancementPlan?,
         filter: FilterPlan?
     ) throws -> CGImage {
-        let input = CIImage(cvPixelBuffer: pixelBuffer)
+        try renderChain(
+            CIImage(cvPixelBuffer: pixelBuffer),
+            enhancement: enhancement,
+            filter: filter,
+            inputIsLinear: true
+        )
+    }
+
+    /// 给**已有照片**上滤镜，供「导入照片加滤镜」使用。
+    ///
+    /// 渲染顺序与拍摄链路完全一致（滤镜 → Vibrance → 锐化 → 暗角 → 钳制 → 抖动 → 量化），
+    /// 只有两处按输入域分开处理：
+    /// - 跳过 `CIGammaAdjust`：照片本身已是显示域，再压一次 gamma 整张会发灰；
+    /// - 最终钳制取满量程 [0,1]：曲线黑位地板是给线性合成输出留的，抬起来会把原图的黑压成灰。
+    public func makeFilteredCGImage(from image: CIImage, filter: FilterPlan?) throws -> CGImage {
+        try renderChain(image, enhancement: nil, filter: filter, inputIsLinear: false)
+    }
+
+    private func renderChain(
+        _ input: CIImage,
+        enhancement: EnhancementPlan?,
+        filter: FilterPlan?,
+        inputIsLinear: Bool
+    ) throws -> CGImage {
         let extent = input.extent
         guard !extent.isEmpty, extent.isInfinite == false else {
             throw NightError.renderFailed(reason: "emptyExtent")
         }
 
-        // 合成输出为线性光；编码前做 gamma 与范围钳制。
+        // 合成输出为线性光；已有照片已是显示域，只做范围钳制，不做 gamma。
         var image = input.applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
@@ -127,15 +150,22 @@ public final class OutputService: @unchecked Sendable {
             image = applyEnhancement(plan, to: image)
         }
 
-        let gamma = image.applyingFilter("CIGammaAdjust", parameters: [
-            "inputPower": 1.0 / 2.2
-        ])
+        let gamma: CIImage
+        if inputIsLinear {
+            gamma = image.applyingFilter("CIGammaAdjust", parameters: [
+                "inputPower": 1.0 / 2.2
+            ])
+        } else {
+            gamma = image
+        }
+        StageDumper.dump(gamma, name: "01_gamma", context: context)
 
         // TR-3.5.29 ~ TR-3.5.31：人像磨皮 / 风景通透与色相分离饱和。
         // 位置是硬约束——在 gamma 之后（滤波在视觉域做，半径才有意义），
         // 在抖动之前（抖动一旦被后续滤波平滑，就等于白抖）。
         // 这里**不能**插入任何 clamp：磨皮 detail 是双极性信号，负半轴必须活到合成完。
         let filtered = FilterStage.apply(to: gamma, plan: filter)
+        StageDumper.dump(filtered, name: "02_filtered", context: context)
 
         // TR-3.5.26：限幅饱和度。全局 +S 会把夜景霓虹炸成串色，改用轻饱和度——
         // 未饱和区域提彩度、已接近限幅的区域基本不动，通道溢出由白点钳制兜住。
@@ -158,25 +188,35 @@ public final class OutputService: @unchecked Sendable {
         // 空间衰减，提前做会被锐化重新放大边缘。
         let vignetted = FilterStage.applyVignette(to: sharpened, plan: filter)
 
-        // TR-3.5.24 / TR-3.5.25：出 8 位前的最终钳制——上限取曲线白点减去编码余量，
-        // 下限取黑位地板。锐化的过冲被这一层收回；余量吸收 YCbCr 转换与 4:2:0
-        // 子采样的 ±3 级过冲，否则 250 级的成片解码后会漂到 253。
-        let recipe = plan?.recipe ?? StyleRecipe.standard
-        let ceiling = (
-            recipe.highlightCeilingLevel
-                - AppConfiguration.Enhancement.outputEncodingHeadroomLevels
-        ) / 255.0
-        let blackFloor = recipe.blackLiftLevels / 255.0
+        // TR-3.5.24 / TR-3.5.25：出 8 位前的最终钳制。锐化的过冲由这一层收回。
+        // 拍摄链路：上限取曲线白点减去编码余量，下限取黑位地板；余量吸收 YCbCr 转换
+        // 与 4:2:0 子采样的 ±3 级过冲，否则 250 级的成片解码后会漂到 253。
+        // 已有照片：取满量程——原图既有黑位与高光不该被曲线预算改造。
+        let ceiling: Double
+        let blackFloor: Double
+        if inputIsLinear {
+            let recipe = plan?.recipe ?? StyleRecipe.standard
+            ceiling = (
+                recipe.highlightCeilingLevel
+                    - AppConfiguration.Enhancement.outputEncodingHeadroomLevels
+            ) / 255.0
+            blackFloor = recipe.blackLiftLevels / 255.0
+        } else {
+            ceiling = 1.0
+            blackFloor = 0.0
+        }
         let clamped = vignetted.applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(
                 x: blackFloor, y: blackFloor, z: blackFloor, w: 0
             ),
             "inputMaxComponents": CIVector(x: ceiling, y: ceiling, z: ceiling, w: 1)
         ])
+        StageDumper.dump(clamped, name: "03_clamped", context: context)
 
         // 有序抖动必须在上面这层钳制之后、量化之前：钳制会把任何越界偏移直接削平，
         // 先抖后钳等于白抖。这里只按坐标加 ±半个 8 位步长，不分配全尺寸缓冲。
         let dithered = OrderedDither.apply(to: clamped)
+        StageDumper.dump(dithered, name: "04_final", context: context)
 
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let cgImage = context.createCGImage(
