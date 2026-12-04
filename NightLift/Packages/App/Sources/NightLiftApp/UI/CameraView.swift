@@ -53,7 +53,11 @@ private struct CameraScreen: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
 
+    /// 保留给滤镜编辑页：复用同一套相册权限门禁。
+    private let permissionGate: PermissionGate
+
     init(permissionGate: PermissionGate) {
+        self.permissionGate = permissionGate
         _viewModel = StateObject(
             wrappedValue: CameraViewModel(permissionGate: permissionGate)
         )
@@ -151,6 +155,13 @@ private struct CameraScreen: View {
         }
         .sheet(isPresented: $viewModel.isDurationPickerPresented) {
             DurationPickerSheet(viewModel: viewModel)
+        }
+        // 已有照片滤镜编辑页：全屏覆盖，避免与相机预览的底部手势互相干扰。
+        .fullScreenCover(isPresented: $viewModel.isPhotoFilterPresented) {
+            PhotoFilterView(permissionGate: permissionGate)
+        }
+        .onChange(of: viewModel.isPhotoFilterPresented) { _, presented in
+            viewModel.handlePhotoFilterPresentation(presented)
         }
         // P2-8：App 生命周期事件由 App 层转交，Capture 包不依赖 UIKit。
         .onChange(of: scenePhase) { _, phase in

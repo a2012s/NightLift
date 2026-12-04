@@ -118,7 +118,7 @@ public final class PhotoFilterService: @unchecked Sendable {
             kind: kind,
             signals: signals,
             iso: Self.importedPhotoISO,
-            effectiveFrameCount: AppConfiguration.Filter.portraitFrameCountFullEffect
+            effectiveFrameCount: Int(AppConfiguration.Filter.portraitFrameCountFullEffect)
         )
     }
 

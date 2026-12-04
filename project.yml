@@ -39,7 +39,7 @@ targets:
         CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
         NSCameraUsageDescription: NightLift 需要使用相机拍摄夜景照片。
-        NSPhotoLibraryAddUsageDescription: NightLift 需要将拍摄的照片保存到您的相册。
+        NSPhotoLibraryAddUsageDescription: NightLift 需要将拍摄的照片以及给已有照片加过滤镜的副本保存到您的相册。
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations:

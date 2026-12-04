@@ -17,6 +17,13 @@ struct CameraTopBar: View {
             Spacer()
 
             CircleIconButton(
+                systemName: "photo.badge.plus",
+                accessibilityLabel: L10n.text("camera.filterExisting")
+            ) {
+                viewModel.photoFilterTapped()
+            }
+
+            CircleIconButton(
                 systemName: "arrow.triangle.2.circlepath.camera",
                 accessibilityLabel: L10n.text("camera.flip"),
                 accessibilityValue: viewModel.lens.isFront

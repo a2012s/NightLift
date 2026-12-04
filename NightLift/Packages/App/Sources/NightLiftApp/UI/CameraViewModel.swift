@@ -82,6 +82,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var tierFallbackNote: String?
     @Published var isSettingsPresented = false
     @Published var isDurationPickerPresented = false
+    /// 已有照片滤镜编辑页（导入 → 预览 → 另存）。
+    @Published var isPhotoFilterPresented = false
     /// D-5 / TR-3.3.9：手动时长模式与取值跨启动保留。
     @Published var isManualDurationEnabled: Bool = CameraViewModel.storedManualDurationEnabled() {
         didSet {
@@ -353,6 +355,22 @@ final class CameraViewModel: ObservableObject {
     /// 设置入口。
     func settingsTapped() {
         isSettingsPresented = true
+    }
+
+    /// 已有照片滤镜入口。
+    func photoFilterTapped() {
+        isPhotoFilterPresented = true
+    }
+
+    /// 滤镜编辑页开合时暂停 / 恢复取景。
+    ///
+    /// 与结果页同理（TR-4.7.5）：用户在图库里调滤镜时不需要相机继续常驻加热。
+    func handlePhotoFilterPresentation(_ presented: Bool) {
+        if presented {
+            sessionManager.pausePreview()
+        } else {
+            sessionManager.resumePreview()
+        }
     }
 
     /// 档位切换（FR-2.3.3）。仅接受当前镜头可用的 12MP / 24MP。

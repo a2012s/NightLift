@@ -104,6 +104,25 @@
 "filter.neutral" = "关闭";
 "filter.portrait" = "人像";
 "filter.landscape" = "风景";
+
+/* 已有照片滤镜编辑页 */
+
+"camera.filterExisting" = "给已有照片加滤镜";
+"filter.original" = "原图";
+"filter.editor.title" = "加滤镜";
+"filter.editor.cancel" = "关闭";
+"filter.editor.save" = "保存";
+"filter.editor.saved" = "已保存到相册";
+"filter.editor.loading" = "正在载入照片…";
+"filter.editor.intensity" = "强度";
+"filter.editor.original" = "原图";
+"filter.editor.note" = "按原图重算，另存为新照片，原图不会被修改。";
+"filter.editor.reselect" = "重新选择照片";
+"filter.editor.openSettings" = "前往设置";
+"filter.editor.preview.a11y" = "滤镜效果预览";
+"filter.editor.loadFailed" = "这张照片读取失败，换一张试试。";
+"filter.editor.renderFailed" = "这张照片无法处理，换一张试试。";
+"filter.editor.saveFailed" = "保存失败，请稍后重试。";
 "settings.about.version" = "版本 %@";
 "settings.about.buildDate" = "打包时间 %@";
 
