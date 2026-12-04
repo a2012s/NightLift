@@ -1,7 +1,7 @@
 # NightLift 夜间迭代交接笔记 2026-12-05
 
-> 状态：Core 147 单测全绿；真机构建 SUCCEEDED、签名深校验通过、已装机到 iPhone17（`<DEVICE_UDID>`）。
-> 工作区改动仍未提交（沿用既有口径）。Render 模拟器单测因 bless service hub 故障跑不起来，本轮未跑 Render 回归，降噪改动按断言边界人工核算背书。
+> 状态：Core 149 单测全绿；iOS Debug 编译 SUCCEEDED、签名深校验通过、build 4 已装机到 iPhone17（`<DEVICE_UDID>`），commit `d8e9a48` 已推送 main。
+> Render 模拟器单测因 bless service hub 故障仍跑不起来，本轮未跑 Render 回归，降噪改动按断言边界人工核算背书。
 
 ## 一、本轮关键纠错（纠正上一轮误判）
 
@@ -90,3 +90,39 @@ runID = 拍摄开始时刻 `yyyyMMdd_HHmmss`，与成片文件名可能差几秒
 - Core：`cd NightLift/Packages/Core && swift test`（147，本轮全绿）。
 - Render：`cd NightLift/Packages/Render && xcodebuild test -scheme Render -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO`（41，本机 bless 故障未跑）。
 - 打包：`DEVICE_UDID=<DEVICE_UDID> bash scripts/build-device.sh --install`。
+
+## 六、第四轮：降噪步去色根因实锤并修复（commit d8e9a48）
+
+### 分段取证（run `20261205_025300`，ISO 7080，valid 5 帧，显示域口径直读 8-bit PNG）
+
+| 阶段 | sat | sat30 | R | G | B | 说明 |
+|---|---|---|---|---|---|---|
+| 00_reference | 0.398 | 0.182 | .185 | .180 | .167 | 输入彩色正常 |
+| 00a_composited | 0.386 | 0.184 | .186 | .181 | .168 | 多帧合成保色正常 |
+| **00b_reduced** | **0.138** | **0.083** | .186 | .182 | **.178** | **去色主因：B 被抬高、三通道拉平** |
+| 01_gamma | 0.132 | 0.123 | .315 | .302 | .302 | 反 gamma |
+| 02_filtered | 0.132 | 0.123 | .315 | .302 | .302 | 滤镜 identity，无改动 |
+| 03_clamped | 0.205 | 0.186 | .310 | .292 | .293 | vibrance 0.36 回补一档 |
+| 04_final | 0.205 | 0.186 | .310 | .292 | .293 | 成片 |
+
+- 合成→降噪 sat 0.386→0.138（−64%），是唯一显著掉彩环节；亮度降噪 strength 仅 0.052、亮度 p50 几乎不变，非主因。
+- 离线模拟（composited 上按 `luma+residual·k`）：k=0.45→sat 0.198、k=0.62→0.261、k=0.70→0.289；实际 reduced 0.138 比同 k 理论值更低，说明高斯模糊又把色度空间平均抹掉一层。
+- 前几轮只调降噪参数无效的原因：旧 merge 语义 `residual=(blurred−0.5)·(1−strength)`，**无论 strength 取多少，残差都被整体乘系数压向中性灰**，不是「在原始与模糊之间收敛」。
+
+### 落地改动
+
+1. **merge kernel 语义修正**（`LightweightNoiseReducer.swift`）：`mix(rawChroma, blurredChroma, strength)` 替代残差乘系数。strength=0 原样保留本帧色度，=1 全换邻域平均色度；只去局部彩抖，不再主动去色。
+2. **参数下调收敛比例**（`AppConfiguration.Enhancement`）：
+   - `chromaDenoiseAmount` 0.32→**0.28**；`chromaDenoiseMaxAmount` 0.55→**0.40**
+   - `chromaDenoiseDarkAmountBoost` 0.16→**0.12**；`chromaDenoiseDarkMaxAmount` 0.60→**0.50**
+   - `chromaDenoiseMaxRadius` 3.2→**2.6**
+   - 断言边界人工复核：low.amount<high.amount ✓；mid/high dark>amount ✓；dark≤darkMax ✓；amount≤1 ✓；threshold ∈(0.01,0.03) ✓。
+3. build 3→4；project.yml + Info.plist 同步。
+
+### 明早复验清单（待真机新片）
+
+1. 按第四节命令拉新 stages，对照 `00a_composited` vs `00b_reduced`：sat 差应收窄到 ~0.10 以内（旧版掉 0.25），final sat 目标 0.30+。
+2. 检查暗部彩噪/红绿斑是否反弹：新语义低强度保留更多 raw 彩噪，若暗部彩斑明显，优先回调 `darkMaxAmount`（0.50→0.55）而非回到残差乘系数旧语义。
+3. 若降噪保住彩色后 final 仍偏淡，再上**输出层暗部分级提饱和**（NTIRE2022：`saturation_multiplier=1+boost·(1−Y)`，暗部多补、亮部少补），本轮未动输出层，避免一次改太多难定位。
+4. 欠账：Render 41 条 + 降噪断言回归，待模拟器 bless 恢复或机器重启后补跑。
+
