@@ -325,17 +325,19 @@ public enum AppConfiguration {
 
         /// 色度降噪模糊半径下限（像素）。ISO 低时接近纯亮度降噪。
         public static let chromaDenoiseRadius: Double = 1.6
-        /// 色度降噪模糊半径上限（像素）。色度人眼分辨率低，模糊 3px 不掉细节却能把彩噪抹平。
-        public static let chromaDenoiseMaxRadius: Double = 3.2
-        /// 色度降噪混合强度下限（0…1）。
+        /// 色度降噪模糊半径上限（像素）。色度人眼分辨率低，轻微模糊即可抹平彩噪；
+        /// 收到 2.6px，避免宽半径把相邻彩色一起空间平均掉。
+        public static let chromaDenoiseMaxRadius: Double = 2.6
+        /// 色度降噪收敛比例下限（0…1）。
         ///
-        /// 三轮阶段帧（ISO 7392）：降噪步把 sat 0.308→0.121、暖调 R-B 0.025→0.001，
-        /// 中低饱和彩色被抹成中性灰，后续 vibrance/白平衡补不回已归零的色度。基线收到 0.32，
-        /// 低中 ISO 保留更多原始彩色，彩噪主要交给半径模糊而非整段替换色度。
-        public static let chromaDenoiseAmount: Double = 0.32
-        /// 色度降噪混合强度上限（0…1）。
-        /// 收到 0.55：高 ISO 中调保留约 45% 原始色度，不再被整片抹平；暗部由 darkMax 单独托底。
-        public static let chromaDenoiseMaxAmount: Double = 0.55
+        /// 语义已改为「原始色度 → 邻域平均色度」的混合比例（见 LightweightNoiseReducer
+        /// 的 merge kernel）：0 原样保留，1 全换模糊色度。低中 ISO 保留大部分原始彩色，
+        /// 彩噪主要交给半径模糊而非整段向灰收敛。
+        public static let chromaDenoiseAmount: Double = 0.28
+        /// 色度降噪收敛比例上限（0…1）。
+        /// 高 ISO 中调约 40% 向邻域平均收敛，其余保留本帧彩色；旧实现残差乘系数推向灰，
+        /// 阶段帧 sat 0.386→0.138，新混合语义下同比例不会把彩色一路抹到中性灰。
+        public static let chromaDenoiseMaxAmount: Double = 0.40
         /// 暗部色度加强的亮度门槛（8 位级数，显示域）。
         ///
         /// 实测暗区彩噪仍比中间调高 2.5 倍：同一份 `amount` 对 Y≥40 的区域刚好够用，
@@ -343,14 +345,10 @@ public enum AppConfiguration {
         /// 单独按 `chromaDenoiseDarkAmountBoost` 加码。
         public static let chromaDenoiseDarkLumaLevels: Double = 40
         /// 暗部色度加强量（叠加在 ISO 插值出的 `amount` 之上）。
-        /// 提到 0.16：暗部彩噪仍比中调多压一档，但保留比不再压到只剩 12%。
-        public static let chromaDenoiseDarkAmountBoost: Double = 0.16
-        /// 暗部色度混合比上限（0…1）。
-        ///
-        /// 不能沿用 `chromaDenoiseMaxAmount`：高 ISO 时 `amount` 本身就顶在上限，
-        /// 再叠加加强量会被同一个上限吃掉，暗部加强等于没做。留 0.60，暗部仍保留约 40%
-        /// 原始色度，避免暗部仅存的色彩信息被抹成中性灰。
-        public static let chromaDenoiseDarkMaxAmount: Double = 0.60
+        public static let chromaDenoiseDarkAmountBoost: Double = 0.12
+        /// 暗部色度收敛比例上限（0…1）。
+        /// 高 ISO 暗部约收敛到 0.50，仍保留一半以上原始色度，避免暗部仅存的彩色被抹成灰。
+        public static let chromaDenoiseDarkMaxAmount: Double = 0.50
 
         // MARK: 暗光输出 ceiling（暗光整改 P0-3 补）
 

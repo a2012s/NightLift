@@ -95,24 +95,27 @@ public final class LightweightNoiseReducer: NoiseReducer, @unchecked Sendable {
     }
     """)
 
-    /// 色度残差合并：`luma(base) + (chroma - 0.5) * (1 - strength)`。
+    /// 色度合并：在「原始色度」与「邻域平均色度」之间按强度收敛，再加回亮度。
     ///
-    /// `strength` 是「降噪强度」而不是「保留比例」：1 表示整块换成本帧的模糊色度
-    /// （噪声全清、色彩完全来自邻域），0 表示原样保留。这样 ISO 越高、强度越大，
-    /// 语义与调参方向一致，暗部加码也就是「更狠地清掉彩斑」。
+    /// `strength` 是「向邻域平均收敛的比例」：0 表示原样保留本帧色度，1 表示整块
+    /// 换成模糊色度（噪声全清、色彩完全来自邻域）。这里**不把色度残差整体乘系数压向
+    /// 中性灰**——旧实现 `residual = (blurred-0.5)*(1-strength)` 在降噪同时把彩色
+    /// 一路推向灰，阶段帧实测降噪步 sat 0.386→0.138；改为 `mix(raw, blurred, strength)`
+    /// 后，strength 只控制去局部彩抖，原始彩色在低强度下几乎原样保留。
     ///
-    /// 暗光整改 P1-5 二次调参：同一份 strength 对中间调够用，对 Y<40 的区域则偏软
-    /// （实测暗区彩噪仍是中间调的 2.5 倍）。这里按基础图亮度算一个平滑权重，
-    /// 只在暗部把 strength 提到 `darkStrength`，过渡带内插，避免出现一圈「降噪边界」。
+    /// 暗部按基础图亮度算平滑权重，把 strength 提到 `darkStrength`，过渡带内插，
+    /// 避免出现一圈「降噪边界」。
     private static let chromaMergeKernel = CIColorKernel(source: """
-    kernel vec4 nlMergeChroma(__sample base, __sample chroma, float strength, float darkStrength, float darkLuma) {
+    kernel vec4 nlMergeChroma(__sample base, __sample blurred, float strength, float darkStrength, float darkLuma) {
         float luma = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722));
         float lo = darkLuma * 0.55;
         float hi = darkLuma * 1.45;
         float t = clamp((luma - lo) / max(hi - lo, 0.000001), 0.0, 1.0);
         float dark = 1.0 - t * t * (3.0 - 2.0 * t);
         float mixStrength = mix(strength, darkStrength, dark);
-        vec3 residual = (chroma.rgb - vec3(0.5)) * (1.0 - mixStrength);
+        vec3 raw = base.rgb - vec3(luma) + vec3(0.5);
+        vec3 chroma = mix(raw, blurred.rgb, mixStrength);
+        vec3 residual = chroma - vec3(0.5);
         return vec4(vec3(luma) + residual, 1.0);
     }
     """)

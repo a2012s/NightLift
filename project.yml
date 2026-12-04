@@ -36,7 +36,7 @@ targets:
       properties:
         CFBundleDisplayName: NightLift
         CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         LSRequiresIPhoneOS: true
         NSCameraUsageDescription: NightLift 需要使用相机拍摄夜景照片。
         NSPhotoLibraryAddUsageDescription: NightLift 需要将拍摄的照片以及给已有照片加过滤镜的副本保存到您的相册。
