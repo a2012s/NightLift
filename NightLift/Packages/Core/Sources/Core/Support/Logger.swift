@@ -162,7 +162,9 @@ public final class Logger: @unchecked Sendable {
         if buffer.count > ringBufferCapacity {
             buffer.removeFirst(buffer.count - ringBufferCapacity)
         }
-        let recipients = level >= .warning ? sinks : []
+        // info 及以上投递到文件 sink，便于真机复盘会话状态机轨迹；
+        // Console 仅在 Debug 构建注册。
+        let recipients = level >= .info ? sinks : []
         lock.unlock()
 
         for sink in recipients {

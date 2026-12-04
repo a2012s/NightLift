@@ -827,9 +827,28 @@ public final class CaptureSessionManager: @unchecked Sendable {
         let callback = onStateChange
         stateLock.unlock()
 
+        Logger.shared.info(
+            "会话状态 → \(Self.stateLabel(newState))（running=\(session.isRunning)）",
+            category: "capture.session"
+        )
+
         guard let callback else { return }
         DispatchQueue.main.async {
             callback(newState)
+        }
+    }
+
+    /// 状态日志标签（关联值不写入细节，避免日志冗长）。
+    private static func stateLabel(_ state: CaptureSessionState) -> String {
+        switch state {
+        case .idle: return "idle"
+        case .warming: return "warming"
+        case .running: return "running"
+        case .interrupted: return "interrupted"
+        case .suspended: return "suspended"
+        case .stopped: return "stopped"
+        case .degraded: return "degraded"
+        case .failed: return "failed"
         }
     }
 

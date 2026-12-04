@@ -81,6 +81,7 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
     private let device: AVCaptureDevice
     private let policy: FrameAcceptancePolicy
     private let maxFrames: Int
+    private let plannedDuration: Double
     private let captureQueue = DispatchQueue(label: "com.nightlift.capture.frames")
     private let lock = NSLock()
 
@@ -106,6 +107,7 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
         self.device = device
         self.policy = FrameAcceptancePolicy(plan: plan)
         self.maxFrames = plan.frameCount
+        self.plannedDuration = plan.duration
 
         let pair = AsyncStream<Frame>.makeStream(
             of: Frame.self,
@@ -215,6 +217,15 @@ public final class FrameStreamController: NSObject, FrameSource, AVCaptureVideoD
             firstTimestamp = timestamp
         }
         let elapsed = timestamp - (firstTimestamp ?? timestamp)
+        // 时间截止：到计划时长即停止，不再等待凑满帧数（否则曝光拒帧多时
+        // 采集会被拖到超时兜底，实际时长超出用户设定）。
+        let timedOut = elapsed >= plannedDuration
+        lock.unlock()
+        if timedOut {
+            stopInternal()
+            return
+        }
+        lock.lock()
         let decision = policy.evaluate(
             exposureDuration: exposureDuration,
             iso: iso,
@@ -316,6 +327,7 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
     private let device: AVCaptureDevice
     private let policy: FrameAcceptancePolicy
     private let maxFrames: Int
+    private let plannedDuration: Double
     private let dimensions: CMVideoDimensions?
     private let interval: Double
     private let captureQueue = DispatchQueue(label: "com.nightlift.capture.photo")
@@ -348,6 +360,7 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
         self.device = device
         self.policy = FrameAcceptancePolicy(plan: plan)
         self.maxFrames = plan.frameCount
+        self.plannedDuration = plan.duration
         self.dimensions = dimensions
         self.interval = plan.duration / Double(max(plan.frameCount, 1))
 
@@ -490,6 +503,14 @@ public final class PhotoFrameSource: NSObject, FrameSource, AVCapturePhotoCaptur
             firstTimestamp = timestamp
         }
         let elapsed = timestamp - (firstTimestamp ?? timestamp)
+        // 时间截止：到计划时长即停止，不再等待凑满帧数。
+        let timedOut = elapsed >= plannedDuration
+        lock.unlock()
+        if timedOut {
+            stopInternal()
+            return
+        }
+        lock.lock()
 
         guard let pixelBuffer else {
             _stats.recordRejection(.captureError)

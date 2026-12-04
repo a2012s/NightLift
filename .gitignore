@@ -20,9 +20,9 @@ playground.xcworkspace
 .build/
 .swiftpm/
 
-# 本地会话产物（Marvis 工作目录）
-temp/
-output/
+# 本地会话产物（Marvis 工作目录）；锚定根目录，避免误伤源码包内的 Output/temp 目录
+/temp/
+/output/
 
 # 调试与诊断输出
 *.log

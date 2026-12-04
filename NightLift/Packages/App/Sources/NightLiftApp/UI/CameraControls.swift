@@ -92,19 +92,36 @@ struct CameraBottomBar: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
 
-            ShutterButton(
-                action: { viewModel.shutterTapped() },
-                onLongPress: { viewModel.isDurationPickerPresented = true }
-            )
-            .disabled(!viewModel.isControlsEnabled)
-            .opacity(viewModel.isControlsEnabled ? 1 : 0.45)
-            .accessibilityLabel(L10n.text("camera.shutter"))
-            .accessibilityValue(
-                viewModel.isControlsEnabled
-                    ? L10n.text("camera.shutter.ready")
-                    : L10n.text("camera.shutter.unavailable")
-            )
-            .accessibilityHint(L10n.text("camera.shutter.hint"))
+            HStack(spacing: 12) {
+                // 常驻时长入口：点击打开拍摄时长面板；手动模式下高亮。
+                CircleIconButton(
+                    systemName: "timer",
+                    accessibilityLabel: L10n.text("duration.title"),
+                    accessibilityValue: viewModel.durationDisplayText,
+                    isHighlighted: viewModel.isManualDurationEnabled
+                ) {
+                    viewModel.isDurationPickerPresented = true
+                }
+                .disabled(!viewModel.isControlsEnabled)
+                .opacity(viewModel.isControlsEnabled ? 1 : 0.45)
+
+                ShutterButton(
+                    action: { viewModel.shutterTapped() },
+                    onLongPress: { viewModel.isDurationPickerPresented = true }
+                )
+                .disabled(!viewModel.isControlsEnabled)
+                .opacity(viewModel.isControlsEnabled ? 1 : 0.45)
+                .accessibilityLabel(L10n.text("camera.shutter"))
+                .accessibilityValue(
+                    viewModel.isControlsEnabled
+                        ? L10n.text("camera.shutter.ready")
+                        : L10n.text("camera.shutter.unavailable")
+                )
+                .accessibilityHint(L10n.text("camera.shutter.hint"))
+
+                // 等宽占位，保持快门在列内视觉居中。
+                Color.clear.frame(width: 44, height: 44)
+            }
         }
     }
 }

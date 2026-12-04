@@ -38,7 +38,7 @@ final class LoggerTests: XCTestCase {
         XCTAssertEqual(logger.snapshot().map(\.message), ["visible"])
     }
 
-    func testOnlyWarningAndErrorReachSinks() {
+    func testInfoAndAboveReachSinks() {
         let logger = Logger(minimumLevel: .debug, ringBufferCapacity: 10)
         let sink = RecordingSink()
         logger.addSink(sink)
@@ -48,7 +48,7 @@ final class LoggerTests: XCTestCase {
         logger.warning("w")
         logger.error("e")
 
-        XCTAssertEqual(sink.entries.map(\.level), [.warning, .error])
-        XCTAssertEqual(sink.entries.map(\.message), ["w", "e"])
+        XCTAssertEqual(sink.entries.map(\.level), [.info, .warning, .error])
+        XCTAssertEqual(sink.entries.map(\.message), ["i", "w", "e"])
     }
 }
