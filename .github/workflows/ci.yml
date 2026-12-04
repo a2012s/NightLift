@@ -38,8 +38,17 @@ jobs:
 
       - name: 选择可用 iPhone 模拟器
         run: |
-          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for v in d.values() for x in v if x['name'].startswith('iPhone')))")
-          echo "DESTINATION=platform=iOS Simulator,id=$DEVICE_ID" >> "$GITHUB_ENV"
+          DEVICE_NAME=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          devs = [x for v in d.values() for x in v
+                  if x['name'].startswith('iPhone') and x.get('isAvailable', True)]
+          prefs = ['iPhone 17', 'iPhone 17 Pro', 'iPhone 16 Pro', 'iPhone 16', 'iPhone SE (3rd generation)']
+          by = {x['name']: x for x in devs}
+          name = next((p for p in prefs if p in by), devs[0]['name'] if devs else 'iPhone 17')
+          print(name)
+          ")
+          echo "DESTINATION=platform=iOS Simulator,name=$DEVICE_NAME" >> "$GITHUB_ENV"
 
       - name: 运行本地 CI 脚本
         run: ./scripts/ci.sh

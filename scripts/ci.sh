@@ -6,7 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-DESTINATION="${DESTINATION:-platform=iOS Simulator,name=iPhone 18 Pro}"
+# 按机型名指定模拟器：xcodebuild 会自行解析当前可用的实例与 runtime，
+# 避免绑定到 simctl 标记可用、但 Xcode 解析不到的僵尸设备 udid（exit 70）。
+DESTINATION="${DESTINATION:-platform=iOS Simulator,name=iPhone 17}"
 PROJECT="NightLift.xcodeproj"
 SCHEME="NightLift"
 
