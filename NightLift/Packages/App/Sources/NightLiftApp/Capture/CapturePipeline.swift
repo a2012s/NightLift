@@ -400,9 +400,12 @@ final class CapturePipeline: @unchecked Sendable {
 
         onProcessing()
 
+        // 诊断：参考帧（采集原始 BGRA，显示域），用于和合成结果对照是否在合成步去色。
+        StageDumper.dump(buffer: reference, name: "00_reference", context: outputService.sharedContext)
+
         let finishStart = Date()
         let composited = try session.finish()
-        StageDumper.dump(buffer: composited, name: "00a_composited", context: outputService.sharedContext)
+        StageDumper.dump(buffer: composited, name: "00a_composited", context: outputService.sharedContext, isLinear: true)
         let finishSeconds = Date().timeIntervalSince(finishStart)
         memorySampler.sample("compositionFinished")
         mergeSeconds = max(
@@ -431,7 +434,7 @@ final class CapturePipeline: @unchecked Sendable {
         } else {
             reduced = composited
         }
-        StageDumper.dump(buffer: reduced, name: "00b_reduced", context: outputService.sharedContext)
+        StageDumper.dump(buffer: reduced, name: "00b_reduced", context: outputService.sharedContext, isLinear: true)
         updateTimeoutFlag()
 
         // 5. 增强参数（3.5.5）
@@ -463,6 +466,55 @@ final class CapturePipeline: @unchecked Sendable {
             iso: plan.iso,
             effectiveFrameCount: validFrameCount
         )
+
+        // 诊断：把本次场景信号 / 滤镜方案 / 增强参数落盘，对照中间帧判断去色从哪一步开始。
+        StageDumper.dumpInfo([
+            "selection": request.filterSelection.rawValue,
+            "iso": plan.iso,
+            "plannedFrames": plan.frameCount,
+            "validFrames": validFrameCount,
+            "channel": channel.rawValue,
+            "mode": mode.rawValue,
+            "noiseStrength": noiseStrength,
+            "signals": [
+                "meanLuma": sceneSignals.meanLuma,
+                "highlightRatio": sceneSignals.highlightRatio,
+                "faceCount": sceneSignals.faceCount,
+                "skinCoverage": sceneSignals.skinCoverage,
+                "meanColor": [sceneSignals.meanColor.x, sceneSignals.meanColor.y, sceneSignals.meanColor.z]
+            ],
+            "filter": [
+                "kind": filter.kind.rawValue,
+                "isPortrait": filter.flags.isPortrait,
+                "prefersLandscapeStyle": filter.flags.prefersLandscapeStyle,
+                "skinCoverageReliable": filter.flags.skinCoverageReliable,
+                "needsPortraitStage": filter.needsPortraitStage,
+                "needsLandscapeStage": filter.needsLandscapeStage,
+                "portrait": [
+                    "skinMaskEnabled": filter.portrait.skinMaskEnabled,
+                    "faceLiftEV": filter.portrait.faceLiftEV,
+                    "vibranceBoost": filter.portrait.vibranceBoost,
+                    "smoothingRadiusRatio": filter.portrait.smoothingRadiusRatio,
+                    "isIdentity": filter.portrait.isIdentity
+                ],
+                "landscape": [
+                    "clarityAmount": filter.landscape.clarityAmount,
+                    "hueSaturationAmount": filter.landscape.hueSaturationAmount,
+                    "vignetteIntensity": filter.landscape.vignetteIntensity,
+                    "isIdentity": filter.landscape.isIdentity
+                ]
+            ],
+            "enhancement": [
+                "preset": enhancement.preset.rawValue,
+                "exposureGain": enhancement.exposureGain,
+                "effectiveGainEV": enhancement.effectiveGainEV,
+                "vibrance": enhancement.vibrance,
+                "sharpenAmount": enhancement.sharpenAmount,
+                "noiseReductionStrength": enhancement.noiseReductionStrength,
+                "wbGains": [enhancement.whiteBalanceGains.x, enhancement.whiteBalanceGains.y, enhancement.whiteBalanceGains.z]
+            ]
+        ])
+
         let enhanceSeconds = Date().timeIntervalSince(enhanceStart)
         memorySampler.sample("enhanced")
 
@@ -504,7 +556,11 @@ final class CapturePipeline: @unchecked Sendable {
             from: finalBuffer,
             metadata: metadata,
             enhancement: enhancement,
-            filter: filter
+            filter: filter,
+            orientation: Self.faceOrientation(
+                lens: sessionManager.currentLens,
+                exifOrientation: request.exifOrientation
+            )
         )
         let encodeSeconds = Date().timeIntervalSince(encodeStart)
         memorySampler.sample("encoded")

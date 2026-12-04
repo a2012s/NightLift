@@ -117,4 +117,36 @@ final class EnhancementTests: XCTestCase {
         let expected = plan.curve.value(at: 0.2)
         XCTAssertEqual(mapped, expected, accuracy: 1e-9)
     }
+
+    // MARK: - 暗光自动补曝（TR-3.5.20 补）
+
+    func testAutomaticExposureZeroForBrightScene() {
+        XCTAssertEqual(
+            EnhancementService.automaticExposureEV(meanLuma: 0.6, highlightRatio: 0),
+            0, accuracy: 1e-9
+        )
+    }
+
+    func testAutomaticExposureLiftsDarkScene() {
+        let service = EnhancementService()
+        let dark = EnhancementRequest(
+            meanLuma: 0.215, highlightRatio: 0.002,
+            userEV: 0.1, iso: 1200, effectiveFrameCount: 2
+        )
+        let plan = service.makePlan(dark)
+        XCTAssertGreaterThan(plan.exposureGain, pow(2.0, 0.1))
+        let cap = pow(2.0, 0.1 + AppConfiguration.Enhancement.autoExposureMaxEV)
+        XCTAssertLessThanOrEqual(plan.exposureGain, cap + 1e-9)
+    }
+
+    func testAutomaticExposureSuppressedByHighlights() {
+        let low = EnhancementService.automaticExposureEV(meanLuma: 0.2, highlightRatio: 0.0)
+        let high = EnhancementService.automaticExposureEV(meanLuma: 0.2, highlightRatio: 0.2)
+        XCTAssertGreaterThan(low, high)
+    }
+
+    func testAutomaticExposureCapsAtMaxForNearlyBlack() {
+        let ev = EnhancementService.automaticExposureEV(meanLuma: 1e-6, highlightRatio: 0)
+        XCTAssertEqual(ev, AppConfiguration.Enhancement.autoExposureMaxEV, accuracy: 1e-9)
+    }
 }

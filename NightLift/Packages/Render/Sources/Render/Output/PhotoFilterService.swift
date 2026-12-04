@@ -132,8 +132,17 @@ public final class PhotoFilterService: @unchecked Sendable {
             flags: plan.flags,
             strength: plan.strength,
             portrait: plan.portrait.scaled(by: intensity),
-            landscape: plan.landscape.scaled(by: intensity)
+            landscape: plan.landscape.scaled(by: intensity),
+            style: plan.style.scaled(by: intensity)
         )
+    }
+
+    // MARK: - 具名滤镜（TR-3.5.33）
+
+    /// 具名滤镜的出方案入口。与 `makePlan(kind:signals:)` 的区别是**不看场景统计**：
+    /// 具名滤镜是用户明确选定的成品风格，不该因为「检测到人脸」被自动改成别的样子。
+    public func makePlan(preset: FilterPreset) -> FilterPlan {
+        FilterPlanBuilder.make(preset: preset)
     }
 
     // MARK: - 渲染

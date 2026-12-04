@@ -3,14 +3,18 @@ import PhotosUI
 import Render
 import SwiftUI
 
-/// 给已有照片加滤镜：选图 → 预览 → 另存（FR 扩展入口）。
+/// 给已有照片加滤镜：选图 → 选风格 → 另存（FR 扩展入口）。
 ///
-/// 交互对齐成熟滤镜产品的习惯：
-/// - 进页面直接拉起系统相册选择器，选完即进编辑器；
-/// - 底部滤镜条并排出缩略图，点选立刻换预览，不做二次确认；
-/// - 按住画面看原图（松手回滤镜效果），这是对比的最短路径；
-/// - 强度滑杆只调方案缩放，不重算场景；
-/// - 「保存」另存为新照片，原图不动——覆盖原图属于不可逆操作，不做。
+/// UI 参照成熟照片 App 的滤镜页骨架（本地参考图 20261204 两版界面）：
+/// - 顶栏：左侧返回、居中标题、右侧「保存」主按钮；
+/// - 画面：黑底满屏预览，右上角小圆钮换照片，按住画面看原图；
+/// - 底部：分类 Tab（人像 / 风景，选中为金色下划线）→ 横向滤镜卡（圆角方图 +
+///   名称，选中金色描边）→ 细线强度滑杆（无刻度、无数值，只给一个白色圆点）。
+///
+/// 刻意与参考图不同的两点：
+/// - 不做 VIP 角标：本 App 没有付费体系，画一个点不了的锁只是骗点击；
+/// - 底部面板跟随 App 的暗色主题，而不是参考图的白色浮层——深色页面里突然
+///   出现白面板会刺眼，且与拍摄页风格断裂。
 struct PhotoFilterView: View {
     @StateObject private var viewModel: PhotoFilterViewModel
     @Environment(\.dismiss) private var dismiss
@@ -85,26 +89,27 @@ struct PhotoFilterView: View {
     // MARK: - 顶栏
 
     private var topBar: some View {
-        HStack {
-            circleButton(
-                systemName: "xmark",
-                label: L10n.text("filter.editor.cancel")
-            ) {
-                dismiss()
-            }
-
-            Spacer()
-
+        ZStack {
             Text(L10n.text("filter.editor.title"))
-                .font(.headline)
-                .foregroundStyle(Color("WarmWhite"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color("WarmWhite").opacity(0.92))
 
-            Spacer()
+            HStack {
+                circleButton(
+                    systemName: "chevron.left",
+                    label: L10n.text("filter.editor.cancel")
+                ) {
+                    dismiss()
+                }
 
-            saveButton
+                Spacer()
+
+                saveButton
+            }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 
     private var saveButton: some View {
@@ -116,21 +121,24 @@ struct PhotoFilterView: View {
             Group {
                 if viewModel.saveState == .saving {
                     ProgressView()
-                        .tint(Color("WarmGold"))
-                        .frame(width: 44, height: 44)
+                        .tint(Color("Midnight"))
+                        .frame(width: 68, height: 34)
+                        .background(Capsule().fill(Color("WarmGold")))
                 } else {
                     Text(L10n.text("filter.editor.save"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(
                             viewModel.canSave
-                                ? Color("WarmGold")
-                                : Color("WarmWhite").opacity(0.45)
+                                ? Color("Midnight")
+                                : Color("WarmWhite").opacity(0.4)
                         )
-                        .padding(.horizontal, 16)
-                        .frame(height: 44)
+                        .padding(.horizontal, 18)
+                        .frame(height: 34)
                         .background(
                             Capsule().fill(
-                                Color.black.opacity(contrast == .increased ? 0.8 : 0.35)
+                                viewModel.canSave
+                                    ? Color("WarmGold")
+                                    : Color.white.opacity(0.12)
                             )
                         )
                 }
@@ -149,11 +157,11 @@ struct PhotoFilterView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color("WarmWhite"))
-                .frame(width: 44, height: 44)
+                .frame(width: 34, height: 34)
                 .background(
-                    Circle().fill(Color.black.opacity(contrast == .increased ? 0.8 : 0.35))
+                    Circle().fill(Color.white.opacity(contrast == .increased ? 0.3 : 0.12))
                 )
         }
         .buttonStyle(.plain)
@@ -174,17 +182,38 @@ struct PhotoFilterView: View {
                     .scaledToFit()
                     .accessibilityLabel(L10n.text("filter.editor.preview.a11y"))
                     .accessibilityValue(viewModel.displayName(for: viewModel.selection))
+            } else {
+                ProgressView().tint(Color("WarmGold"))
+            }
 
-                if isComparing {
-                    Text(L10n.text("filter.editor.original"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color("WarmWhite"))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.black.opacity(0.55)))
-                        .padding(.top, 12)
-                        .frame(maxHeight: .infinity, alignment: .top)
+            // 换照片：对应参考图右上角的圆形快捷入口。
+            if viewModel.phase == .ready {
+                VStack {
+                    HStack {
+                        Spacer()
+                        circleButton(
+                            systemName: "photo.on.rectangle",
+                            label: L10n.text("filter.editor.reselect")
+                        ) {
+                            pickerItem = nil
+                            isPickerPresented = true
+                        }
+                    }
+                    Spacer()
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+            }
+
+            if isComparing {
+                Text(L10n.text("filter.editor.original"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color("WarmWhite"))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                    .padding(.top, 12)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -224,10 +253,10 @@ struct PhotoFilterView: View {
         }
     }
 
-    // MARK: - 底部
+    // MARK: - 底部面板
 
     private var bottomPanel: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if let message = viewModel.saveErrorMessage {
                 VStack(spacing: 8) {
                     Text(message)
@@ -245,102 +274,181 @@ struct PhotoFilterView: View {
                             .padding(.horizontal, 14)
                             .frame(height: 34)
                             .background(
-                                Capsule().fill(
-                                    Color.black.opacity(contrast == .increased ? 0.8 : 0.35)
-                                )
+                                Capsule().fill(Color.white.opacity(0.12))
                             )
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            if !viewModel.isNeutralSelection, viewModel.phase == .ready {
-                intensityRow
-            }
+            categoryBar
 
             filterStrip
 
+            if viewModel.phase == .ready, !viewModel.isOriginalSelection {
+                intensitySlider
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+            }
+
             Text(L10n.text("filter.editor.note"))
                 .font(.caption2)
-                .foregroundStyle(Color("WarmWhite").opacity(0.7))
+                .foregroundStyle(Color("WarmWhite").opacity(0.55))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
         }
-        .padding(.bottom, 20)
-        .padding(.top, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 16)
+        .background(
+            Color("Midnight")
+                .opacity(contrast == .increased ? 1 : 0.96)
+                .ignoresSafeArea(edges: .bottom)
+        )
     }
 
-    private var intensityRow: some View {
-        HStack(spacing: 10) {
-            Text(L10n.text("filter.editor.intensity"))
-                .font(.caption2)
-                .foregroundStyle(Color("WarmWhite").opacity(0.8))
-
-            Slider(value: $viewModel.intensity, in: 0.2...1)
-                .tint(Color("WarmGold"))
-                .accessibilityLabel(L10n.text("filter.editor.intensity"))
-                .accessibilityValue(intensityText)
-
-            Text(intensityText)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(Color("WarmWhite").opacity(0.8))
-                .frame(width: 36, alignment: .trailing)
-        }
-        .padding(.horizontal, 24)
-    }
-
-    private var intensityText: String {
-        "\(Int((viewModel.intensity * 100).rounded()))%"
-    }
-
-    private var filterStrip: some View {
+    /// 分类 Tab：选中为文字高亮 + 金色下划线（对齐参考图底部的分类条）。
+    private var categoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(PhotoFilterCatalog.stripKinds, id: \.self) { kind in
+            HStack(spacing: 22) {
+                ForEach(PhotoFilterCatalog.categories, id: \.self) { category in
+                    let isSelected = category == viewModel.category
                     Button {
-                        viewModel.select(kind)
+                        viewModel.selectCategory(category)
                     } label: {
-                        filterChip(kind)
+                        VStack(spacing: 5) {
+                            Text(viewModel.categoryName(category))
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(
+                                    isSelected
+                                        ? Color("WarmGold")
+                                        : Color("WarmWhite").opacity(0.7)
+                                )
+
+                            Capsule()
+                                .fill(isSelected ? Color("WarmGold") : Color.clear)
+                                .frame(width: 16, height: 2.5)
+                        }
+                        .frame(height: 30, alignment: .bottom)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(viewModel.displayName(for: kind))
-                    .accessibilityAddTraits(kind == viewModel.selection ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 20)
         }
     }
 
-    private func filterChip(_ kind: FilterKind) -> some View {
-        let isSelected = kind == viewModel.selection
+    /// 滤镜卡：圆角方图 + 名称，选中金色描边（对齐参考图中间的滤镜条）。
+    private var filterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(viewModel.presets) { preset in
+                    Button {
+                        viewModel.select(preset)
+                    } label: {
+                        filterChip(preset)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(viewModel.displayName(for: preset))
+                    .accessibilityAddTraits(
+                        preset.id == viewModel.selectionID ? .isSelected : []
+                    )
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func filterChip(_ preset: FilterPreset) -> some View {
+        let isSelected = preset.id == viewModel.selectionID
 
         return VStack(spacing: 6) {
             Group {
-                if let thumb = viewModel.thumbnails[kind] {
+                if let thumb = viewModel.thumbnail(for: preset) {
                     Image(uiImage: thumb)
                         .resizable()
                         .scaledToFill()
                 } else {
-                    Color.black.opacity(0.45)
+                    Color.white.opacity(0.08)
                 }
             }
-            .frame(width: 60, height: 60)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(width: 62, height: 62)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(
-                        isSelected ? Color("WarmGold") : Color.white.opacity(0.15),
+                        isSelected ? Color("WarmGold") : Color.white.opacity(0.12),
                         lineWidth: isSelected ? 2 : 1
                     )
             )
 
-            Text(viewModel.displayName(for: kind))
+            Text(viewModel.displayName(for: preset))
                 .font(.caption2)
+                .lineLimit(1)
                 .foregroundStyle(
-                    isSelected ? Color("WarmGold") : Color("WarmWhite").opacity(0.85)
+                    isSelected
+                        ? Color("WarmGold")
+                        : Color("WarmWhite").opacity(0.8)
                 )
         }
-        .frame(width: 68)
+        .frame(width: 70)
+    }
+
+    /// 细线强度滑杆：无刻度、无数值，只留白色圆点（对齐参考图滑杆）。
+    private var intensitySlider: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let knob: CGFloat = 12
+            let travel = max(width - knob, 1)
+            let progress = CGFloat(min(max(viewModel.intensity, 0.2), 1))
+            let knobX = travel * progress
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.18))
+                    .frame(height: 3)
+
+                Capsule()
+                    .fill(Color("WarmGold"))
+                    .frame(width: max(knobX, 1), height: 3)
+
+                Circle()
+                    .fill(Color("WarmWhite"))
+                    .frame(width: knob, height: knob)
+                    .offset(x: knobX)
+            }
+            .frame(height: knob, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let ratio = (value.location.x - knob / 2) / travel
+                        viewModel.intensity = Double(min(max(ratio, 0.2), 1))
+                    }
+            )
+        }
+        .frame(height: 26)
+        .animation(.easeOut(duration: 0.12), value: viewModel.intensity)
+        .accessibilityElement()
+        .accessibilityLabel(L10n.text("filter.editor.intensity"))
+        .accessibilityValue(intensityText)
+        .accessibilityAdjustableAction { direction in
+            let step = 0.1
+            switch direction {
+            case .increment:
+                viewModel.intensity = min(1, viewModel.intensity + step)
+            case .decrement:
+                viewModel.intensity = max(0.2, viewModel.intensity - step)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private var intensityText: String {
+        "\(Int((viewModel.intensity * 100).rounded()))%"
     }
 
     // MARK: - 覆盖层
@@ -372,7 +480,7 @@ struct PhotoFilterView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Capsule().fill(Color.black.opacity(0.7)))
-            .padding(.bottom, 140)
+            .padding(.bottom, 200)
             Spacer()
         }
         .allowsHitTesting(false)

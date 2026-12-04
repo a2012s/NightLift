@@ -7,10 +7,10 @@ final class CaptureRoutingTests: XCTestCase {
 
     func testSupportedTierIsKept() {
         let resolution = ResolutionTierPolicy.resolve(
-            requested: .twentyFourMP,
+            requested: .twelveMP,
             available: [.twelveMP, .twentyFourMP]
         )
-        XCTAssertEqual(resolution, TierResolution(tier: .twentyFourMP, didFallback: false))
+        XCTAssertEqual(resolution, TierResolution(tier: .twelveMP, didFallback: false))
     }
 
     func testFallbackToNearestAvailableTier() {
@@ -18,9 +18,9 @@ final class CaptureRoutingTests: XCTestCase {
             ResolutionTierPolicy.resolve(requested: .twentyFourMP, available: [.twelveMP]),
             TierResolution(tier: .twelveMP, didFallback: true)
         )
-        XCTAssertEqual(
-            ResolutionTierPolicy.resolve(requested: .twelveMP, available: [.twentyFourMP]),
-            TierResolution(tier: .twentyFourMP, didFallback: true)
+        // 设备只提供非可选档位时，白名单内无候选，返回 nil。
+        XCTAssertNil(
+            ResolutionTierPolicy.resolve(requested: .twelveMP, available: [.twentyFourMP])
         )
     }
 
@@ -28,15 +28,16 @@ final class CaptureRoutingTests: XCTestCase {
         XCTAssertNil(ResolutionTierPolicy.resolve(requested: .twelveMP, available: []))
     }
 
-    func testFortyEightMPIsNotSelectable() {
+    func testHighResTiersAreNotSelectable() {
+        XCTAssertFalse(ResolutionTierPolicy.selectableTiers.contains(.twentyFourMP))
         XCTAssertFalse(ResolutionTierPolicy.selectableTiers.contains(.fortyEightMP))
         XCTAssertEqual(
             ResolutionTierPolicy.selectable(from: [.twelveMP, .twentyFourMP, .fortyEightMP]),
-            [.twelveMP, .twentyFourMP]
+            [.twelveMP]
         )
         XCTAssertEqual(
             ResolutionTierPolicy.resolve(requested: .fortyEightMP, available: [.twelveMP, .twentyFourMP]),
-            TierResolution(tier: .twentyFourMP, didFallback: true)
+            TierResolution(tier: .twelveMP, didFallback: true)
         )
     }
 

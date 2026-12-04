@@ -53,18 +53,13 @@ public enum LandscapeFilterStage {
             .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": CGFloat(radius)])
             .cropped(to: extent)
 
-        let mid = FilterMath.restoreAlpha(
-            image.applyingFilter("CISubtractBlendMode", parameters: [
-                "inputBackgroundImage": base
-            ])
+        // `detail = image − base` 必须双极性：只用正半轴会把 USM 变成单向抬亮。
+        return FilterMath.amplifyDetail(
+            local: image,
+            base: base,
+            gain: CGFloat(recipe.clarityAmount)
         )
-        let boosted = FilterMath.linearGain(mid, gain: CGFloat(recipe.clarityAmount))
-
-        return boosted
-            .applyingFilter("CIAdditionCompositing", parameters: [
-                "inputBackgroundImage": image
-            ])
-            .cropped(to: extent)
+        .cropped(to: extent)
     }
 
     // MARK: - 色相分离饱和

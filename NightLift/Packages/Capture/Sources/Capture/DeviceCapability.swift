@@ -287,10 +287,9 @@ public final class DeviceCapability: @unchecked Sendable {
 
     // MARK: - Format 选择
 
-    /// 设备默认 format：优先 24MP，其次 12MP。
+    /// 设备默认 format：优先 12MP（24MP 档位已不开放，避免传感器跑高分辨率徒增内存与发热）。
     static func preferredFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
-        selectFormat(from: device.formats, for: .twentyFourMP)
-            ?? selectFormat(from: device.formats, for: .twelveMP)
+        selectFormat(from: device.formats, for: .twelveMP)
     }
 
     /// 按目标档位从 `device.formats` 中选择 format（P0-2 / TR-3.2.1）。

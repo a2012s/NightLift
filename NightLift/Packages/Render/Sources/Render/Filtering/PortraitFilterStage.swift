@@ -62,24 +62,9 @@ public enum PortraitFilterStage {
             .cropped(to: extent)
 
         let keep = CGFloat(min(max(recipe.smoothingKeepDetail, 0), 1))
-        let detail = FilterMath.restoreAlpha(
-            image.applyingFilter("CISubtractBlendMode", parameters: [
-                "inputBackgroundImage": base
-            ])
-        )
-        let scaledDetail = detail.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: keep, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: keep, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: keep, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)
-        ])
-
-        let smoothed = scaledDetail
-            .applyingFilter("CIAdditionCompositing", parameters: [
-                "inputBackgroundImage": base
-            ])
-            .cropped(to: extent)
+        // `base + keep × (image − base)`，等价于 `image + (keep − 1) × (image − base)`：
+        // detail 双极性，`keep = 1` 时逐像素还原原图，`keep = 0` 时退化为纯 `base`。
+        let smoothed = FilterMath.amplifyDetail(local: image, base: base, gain: keep - 1)
 
         return FilterMath.blend(
             original: image,

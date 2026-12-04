@@ -123,6 +123,23 @@
 "filter.editor.loadFailed" = "这张照片读取失败，换一张试试。";
 "filter.editor.renderFailed" = "这张照片无法处理，换一张试试。";
 "filter.editor.saveFailed" = "保存失败，请稍后重试。";
+
+/* 具名滤镜：分类与风格名（对齐参考界面的命名，名称即风格承诺） */
+"filter.category.portrait" = "人像";
+"filter.category.landscape" = "风景";
+"filter.preset.portrait.original" = "原图";
+"filter.preset.portrait.natural-hd" = "自然高清";
+"filter.preset.portrait.cream-pink" = "粉奶油";
+"filter.preset.portrait.rosy" = "原生好气色";
+"filter.preset.portrait.gray-clear" = "清透浅灰";
+"filter.preset.portrait.ultra-clear" = "超清自然感";
+"filter.preset.landscape.nature" = "自然增色";
+"filter.preset.landscape.sunny" = "好晴朗";
+"filter.preset.landscape.fuji-blue" = "富士蓝";
+"filter.preset.landscape.hd-clear" = "高清透";
+"filter.preset.landscape.osmanthus" = "桂花香";
+"filter.preset.landscape.bloom" = "鲜花增色";
+"filter.editor.reset" = "还原";
 "settings.about.version" = "版本 %@";
 "settings.about.buildDate" = "打包时间 %@";
 

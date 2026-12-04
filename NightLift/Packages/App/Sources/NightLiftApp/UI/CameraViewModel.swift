@@ -373,7 +373,7 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    /// 档位切换（FR-2.3.3）。仅接受当前镜头可用的 12MP / 24MP。
+    /// 档位切换（FR-2.3.3）。仅接受白名单内当前镜头可用的档位（V1 仅 12MP）。
     func selectResolutionTier(_ tier: AppConfiguration.ResolutionTier) {
         guard ResolutionTierPolicy.selectableTiers.contains(tier) else { return }
         guard availableTiers.contains(tier) else {

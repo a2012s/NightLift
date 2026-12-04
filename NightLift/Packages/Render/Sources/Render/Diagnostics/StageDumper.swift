@@ -36,15 +36,30 @@ public enum StageDumper {
         return dir
     }
 
-    /// 落盘一张 CIImage（阶段名建议带序号前缀，便于按序查看）。
-    public static func dump(_ image: CIImage, name: String, context: CIContext) {
+    /// 落盘一张 CIImage。
+    /// - Parameter isLinear: 输入是否为线性光；为真时先做 linear→sRGB 的 gamma 反变换，
+    ///   否则半精度线性帧直接量化到 8 位会被压暗、偏灰，无法和显示域帧对比。
+    public static func dump(
+        _ image: CIImage,
+        name: String,
+        context: CIContext,
+        isLinear: Bool = false
+    ) {
         queue.async {
             guard let dir = directory() else { return }
             let extent = image.extent
             guard !extent.isEmpty, !extent.isInfinite else { return }
+            let renderImage: CIImage
+            if isLinear {
+                renderImage = image.applyingFilter("CIGammaAdjust", parameters: [
+                    "inputPower": 1.0 / 2.2
+                ])
+            } else {
+                renderImage = image
+            }
             guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
                   let cgImage = context.createCGImage(
-                      image,
+                      renderImage,
                       from: extent,
                       format: .RGBA8,
                       colorSpace: colorSpace
@@ -58,19 +73,54 @@ public enum StageDumper {
         }
     }
 
-    /// 落盘一个 CVPixelBuffer（合成 / 降噪等缓冲阶段）。
-    public static func dump(buffer: CVPixelBuffer, name: String, context: CIContext) {
+    /// 落盘一个 CVPixelBuffer（合成 / 降噪 / 参考帧等缓冲阶段）。
+    public static func dump(
+        buffer: CVPixelBuffer,
+        name: String,
+        context: CIContext,
+        isLinear: Bool = false
+    ) {
         let image = CIImage(cvPixelBuffer: buffer)
-        dump(image, name: name, context: context)
+        dump(image, name: name, context: context, isLinear: isLinear)
+    }
+
+    /// 把本次拍摄的决策标量（场景信号 / 滤镜方案 / 增强参数 / 帧数）写成 JSON。
+    /// `payload` 只含 plist 可序列化类型（String / Number / Bool / 字典 / 数组）。
+    public static func dumpInfo(_ payload: [String: Any], name: String = "plan") {
+        queue.async {
+            guard let dir = directory() else { return }
+            let url = dir.appendingPathComponent("\(name).json")
+            do {
+                let data = try JSONSerialization.data(
+                    withJSONObject: payload,
+                    options: [.prettyPrinted, .sortedKeys]
+                )
+                try data.write(to: url, options: .atomic)
+            } catch {
+                // 诊断落盘失败不影响拍摄链路。
+            }
+        }
     }
 
     #else
 
     public static var isEnabled: Bool { false }
 
-    public static func dump(_ image: CIImage, name: String, context: CIContext) {}
+    public static func dump(
+        _ image: CIImage,
+        name: String,
+        context: CIContext,
+        isLinear: Bool = false
+    ) {}
 
-    public static func dump(buffer: CVPixelBuffer, name: String, context: CIContext) {}
+    public static func dump(
+        buffer: CVPixelBuffer,
+        name: String,
+        context: CIContext,
+        isLinear: Bool = false
+    ) {}
+
+    public static func dumpInfo(_ payload: [String: Any], name: String = "plan") {}
 
     #endif
 }

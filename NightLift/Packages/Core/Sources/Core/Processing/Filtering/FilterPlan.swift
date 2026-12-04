@@ -10,19 +10,24 @@ public struct FilterPlan: Sendable, Equatable {
     public let strength: FilterStrengthProfile
     public let portrait: PortraitRecipe
     public let landscape: LandscapeRecipe
+    /// 具名风格配方（TR-3.5.33）。拍摄链路的场景取向滤镜为 `.off`，
+    /// 只有「给已有照片加滤镜」的具名滤镜才带值。
+    public let style: FilterStyle
 
     public init(
         kind: FilterKind,
         flags: SceneFlags,
         strength: FilterStrengthProfile,
         portrait: PortraitRecipe,
-        landscape: LandscapeRecipe
+        landscape: LandscapeRecipe,
+        style: FilterStyle = .off
     ) {
         self.kind = kind
         self.flags = flags
         self.strength = strength
         self.portrait = portrait
         self.landscape = landscape
+        self.style = style
     }
 
     /// 全关。
@@ -39,6 +44,9 @@ public struct FilterPlan: Sendable, Equatable {
 
     /// 风景阶段是否需要执行。
     public var needsLandscapeStage: Bool { !landscape.isIdentity }
+
+    /// 具名风格阶段是否需要执行。
+    public var needsStyleStage: Bool { !style.isIdentity }
 }
 
 /// 由场景统计构造 `FilterPlan`（TR-3.5.29 ~ TR-3.5.32）。
@@ -76,6 +84,22 @@ public enum FilterPlanBuilder {
             strength: strength,
             portrait: portrait,
             landscape: landscape
+        )
+    }
+
+    /// 由具名滤镜构造方案（TR-3.5.33，给已有照片加滤镜用）。
+    ///
+    /// 具名滤镜是「成品配方」：风格强度由配方自己决定，不再乘场景强度档
+    /// （场景档是给拍摄时的自动增强用的，套到具名滤镜上会把「富士蓝」的风格量削掉）。
+    public static func make(preset: FilterPreset) -> FilterPlan {
+        guard !preset.style.isIdentity else { return .none }
+        return FilterPlan(
+            kind: preset.category == .portrait ? .portrait : .landscape,
+            flags: .none,
+            strength: .full,
+            portrait: preset.style.portrait,
+            landscape: .off,
+            style: preset.style
         )
     }
 

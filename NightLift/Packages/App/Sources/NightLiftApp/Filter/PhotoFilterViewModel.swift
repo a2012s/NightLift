@@ -7,20 +7,20 @@ import UIKit
 
 /// 「给已有照片加滤镜」编辑页状态（导入 → 预览 → 另存）。
 ///
-/// 产品逻辑对齐成熟滤镜产品：进页面先选图 → 四个风格缩略图并排可对比 →
-/// 点选即预览（不复用拍摄结果，直接从原图重算）→ 强度可调 → 保存另存为新照片。
+/// 产品逻辑对齐成熟滤镜产品：进页面先选图 → 按「人像 / 风景」分类排一组
+/// **具名滤镜** → 点选即预览（不复用拍摄结果，直接从原图重算）→ 强度可调 →
+/// 保存另存为新照片。
+///
+/// 具名滤镜与拍摄链路的 `.auto/.portrait/.landscape` 是两条并行的入口：
+/// 前者是用户明确选定的成品风格（`FilterPreset`），后者是自动分流（`FilterKind`）。
+/// 这里只用前者，避免「我选了粉奶油，它却按人脸检测给我改了样子」。
 ///
 /// 线程约定：渲染与编码都在后台执行（`PhotoFilterService` 是 `@unchecked Sendable`），
 /// 主线程只负责状态切换，避免拖动强度时卡住手感。
 
-/// 滤镜条顺序：原图 → 自动 → 人像 → 风景。
-///
-/// 「原图」用 `.neutral` 表示——它的方案就是 `FilterPlan.none`，渲染上是恒等，
-/// 不必为「无滤镜」再造一个枚举分支。
-///
-/// 放在全局作用域而不是 `@MainActor` 的 ViewModel 里：后台渲染线程要读它。
+/// 分类顺序：人像 → 风景（与参考界面一致，人像在前）。
 enum PhotoFilterCatalog {
-    static let stripKinds: [FilterKind] = [.neutral, .auto, .portrait, .landscape]
+    static let categories: [FilterPreset.Category] = [.portrait, .landscape]
 }
 
 @MainActor
@@ -42,15 +42,13 @@ final class PhotoFilterViewModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var previewImage: UIImage?
     @Published private(set) var originalImage: UIImage?
-    @Published private(set) var thumbnails: [FilterKind: UIImage] = [:]
+    /// 缩略图按滤镜 ID 缓存（12 张一次算完，切分类不再卡）。
+    @Published private(set) var thumbnails: [String: UIImage] = [:]
     @Published private(set) var saveState: SaveState = .idle
 
-    @Published var selection: FilterKind {
-        didSet {
-            guard selection != oldValue else { return }
-            renderPreview(debounced: false)
-        }
-    }
+    /// 当前分类。切分类时恢复该分类上次选中的滤镜（`lastSelectionByCategory`）。
+    @Published private(set) var category: FilterPreset.Category = .portrait
+    @Published private(set) var selectionID: String = FilterPresetCatalog.defaultSelection.id
 
     @Published var intensity: Double = 1 {
         didSet {
@@ -62,18 +60,26 @@ final class PhotoFilterViewModel: ObservableObject {
     private let photoLibrarySaver: PhotoLibrarySaver
     private let service = PhotoFilterService()
     private var source: PhotoFilterService.Source?
-    /// 满强度方案，按风格缓存；强度滑杆只缩放它，不重算场景。
-    private var basePlans: [FilterKind: FilterPlan] = [:]
+    /// 满强度方案，按滤镜 ID 缓存；强度滑杆只缩放它，不重算场景。
+    private var basePlans: [String: FilterPlan] = [:]
+    /// 每个分类上次选中的滤镜，切回分类时还原。
+    private var lastSelectionByCategory: [FilterPreset.Category: String] = [:]
     private var previewTask: Task<Void, Never>?
 
     init(permissionGate: PermissionGate) {
         self.photoLibrarySaver = PhotoLibrarySaver(permissionGate: permissionGate)
-        self.selection = AppConfiguration.Filter.defaultSelection
     }
 
     // MARK: - 派生状态
 
-    var isNeutralSelection: Bool { selection == .neutral }
+    var presets: [FilterPreset] { FilterPresetCatalog.presets(in: category) }
+
+    var selection: FilterPreset {
+        FilterPresetCatalog.preset(id: selectionID) ?? FilterPresetCatalog.defaultSelection
+    }
+
+    /// 选中「原图」时不显示强度滑杆——滑它没有任何视觉变化。
+    var isOriginalSelection: Bool { selection.isOriginal }
 
     var canSave: Bool {
         guard phase == .ready else { return false }
@@ -90,8 +96,16 @@ final class PhotoFilterViewModel: ObservableObject {
         return nil
     }
 
-    func displayName(for kind: FilterKind) -> String {
-        kind == .neutral ? L10n.text("filter.original") : L10n.text(kind.localizedNameKey)
+    func displayName(for preset: FilterPreset) -> String {
+        L10n.text(preset.nameKey)
+    }
+
+    func categoryName(_ category: FilterPreset.Category) -> String {
+        L10n.text(category.displayNameKey)
+    }
+
+    func thumbnail(for preset: FilterPreset) -> UIImage? {
+        thumbnails[preset.id]
     }
 
     // MARK: - 载入
@@ -113,6 +127,9 @@ final class PhotoFilterViewModel: ObservableObject {
         phase = .loading
         saveState = .idle
         previewTask?.cancel()
+        thumbnails = [:]
+        basePlans = [:]
+        lastSelectionByCategory = [:]
 
         let service = self.service
         let decoded = await Task.detached(priority: .userInitiated) {
@@ -132,25 +149,37 @@ final class PhotoFilterViewModel: ObservableObject {
         let (source, signals) = payload
         self.source = source
 
-        var plans: [FilterKind: FilterPlan] = [:]
-        for kind in PhotoFilterCatalog.stripKinds {
-            plans[kind] = service.makePlan(kind: kind, signals: signals)
+        let presets = FilterPresetCatalog.allPresets
+        var plans: [String: FilterPlan] = [:]
+        for preset in presets {
+            plans[preset.id] = service.makePlan(preset: preset)
         }
         basePlans = plans
 
-        // 缩略图与原图预览一次算完，之后切风格只重渲主预览。
+        // 缩略图与原图预览一次算完，之后切滤镜只重渲主预览。
         let assets = await Task.detached(priority: .userInitiated) {
-            () -> (thumbs: [FilterKind: UIImage], original: UIImage?) in
-            var thumbs: [FilterKind: UIImage] = [:]
-            for kind in PhotoFilterCatalog.stripKinds {
-                guard let plan = plans[kind] else { continue }
-                thumbs[kind] = try? service.thumbnail(source: source, plan: plan)
+            () -> (thumbs: [String: UIImage], original: UIImage?) in
+            var thumbs: [String: UIImage] = [:]
+            for preset in presets {
+                guard let plan = plans[preset.id] else { continue }
+                thumbs[preset.id] = try? service.thumbnail(source: source, plan: plan)
             }
             return (thumbs, try? service.originalImage(source: source))
         }.value
 
         thumbnails = assets.thumbs
         originalImage = assets.original
+
+        // 初始分类跟随照片内容：有脸/肤色占比够走人像，否则走风景。
+        // 只影响「打开时人在哪一页」，之后完全听用户的。
+        let detected: FilterPreset.Category =
+            SceneClassifier.flags(for: signals, selection: .auto).isPortrait
+            ? .portrait
+            : .landscape
+        category = detected
+        selectionID = FilterPresetCatalog.presets(in: detected).first?.id
+            ?? FilterPresetCatalog.defaultSelection.id
+
         phase = .ready
         renderPreview(debounced: false)
     }
@@ -160,15 +189,27 @@ final class PhotoFilterViewModel: ObservableObject {
         phase = .failed(L10n.text("filter.editor.loadFailed"))
     }
 
-    // MARK: - 预览
+    // MARK: - 选择
 
-    func select(_ kind: FilterKind) {
-        selection = kind
+    func selectCategory(_ category: FilterPreset.Category) {
+        guard category != self.category else { return }
+        lastSelectionByCategory[self.category] = selectionID
+        self.category = category
+        let restored = lastSelectionByCategory[category]
+        selectionID = restored ?? FilterPresetCatalog.presets(in: category).first?.id
+            ?? FilterPresetCatalog.defaultSelection.id
+        renderPreview(debounced: false)
     }
 
-    /// 当前风格 + 当前强度的最终方案。
-    func resolvedPlan(for kind: FilterKind) -> FilterPlan {
-        let base = basePlans[kind] ?? FilterPlan.none
+    func select(_ preset: FilterPreset) {
+        guard preset.id != selectionID else { return }
+        selectionID = preset.id
+        renderPreview(debounced: false)
+    }
+
+    /// 当前滤镜 + 当前强度的最终方案。
+    func resolvedPlan(for id: String) -> FilterPlan {
+        let base = basePlans[id] ?? FilterPlan.none
         return service.plan(base, intensity: intensity)
     }
 
@@ -177,7 +218,7 @@ final class PhotoFilterViewModel: ObservableObject {
         guard let source else { return }
 
         let service = self.service
-        let plan = resolvedPlan(for: selection)
+        let plan = resolvedPlan(for: selectionID)
         previewTask = Task { [weak self] in
             if debounced {
                 // 拖滑杆时合并渲染，松手后立刻出图。
@@ -200,7 +241,7 @@ final class PhotoFilterViewModel: ObservableObject {
         saveState = .saving
 
         let service = self.service
-        let plan = resolvedPlan(for: selection)
+        let plan = resolvedPlan(for: selectionID)
         let encoded = await Task.detached(priority: .userInitiated) {
             Result { try service.encodeJPEG(source: source, plan: plan) }
         }.value

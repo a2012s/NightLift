@@ -30,24 +30,39 @@ public final class OutputService: @unchecked Sendable {
     public init(context: CIContext? = nil) {
         if let context {
             self.context = context
-        } else if let device = MTLCreateSystemDefaultDevice() {
-            self.context = CIContext(mtlDevice: device)
         } else {
-            self.context = CIContext()
+            // 工作/输出色彩空间置空：链路中间态是无 ICC 标注的 64RGBAHalf 线性缓冲，
+            // 默认色彩管理会把它当 sRGB 解释并在 render 回 half 时做一次域转换，
+            // 非线性压暗中暗部（探针实测直通渲染就被压到 0.15~0.70）。
+            // 最终出图在 createCGImage 处显式指定 sRGB，色域转换只发生在那一步。
+            let options: [CIContextOption: Any] = [
+                .workingColorSpace: NSNull(),
+                .outputColorSpace: NSNull()
+            ]
+            if let device = MTLCreateSystemDefaultDevice() {
+                self.context = CIContext(mtlDevice: device, options: options)
+            } else {
+                self.context = CIContext(options: options)
+            }
         }
     }
 
     /// 仅渲染预览，不编码。
+    ///
+    /// - Parameter orientation: 采集缓冲相对正向的 EXIF 方向；渲染末尾会烘焙旋转到 `.up`，
+    ///   预览 `UIImage` 与落盘像素均为正向，不再依赖读取方解释 EXIF 标记。
     public func makeImage(
         from pixelBuffer: CVPixelBuffer,
         metadata: PhotoMetadata,
         enhancement: EnhancementPlan? = nil,
-        filter: FilterPlan? = nil
+        filter: FilterPlan? = nil,
+        orientation: CGImagePropertyOrientation = .up
     ) throws -> UIImage {
         let cgImage = try makeCGImage(
             from: pixelBuffer,
             enhancement: enhancement,
-            filter: filter
+            filter: filter,
+            orientation: orientation
         )
         return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
     }
@@ -58,12 +73,32 @@ public final class OutputService: @unchecked Sendable {
         metadata: PhotoMetadata,
         enhancement: EnhancementPlan? = nil,
         filter: FilterPlan? = nil,
+        orientation: CGImagePropertyOrientation = .up,
         sequence: Int = 1
     ) throws -> OutputPhoto {
         let cgImage = try makeCGImage(
             from: pixelBuffer,
             enhancement: enhancement,
-            filter: filter
+            filter: filter,
+            orientation: orientation
+        )
+
+        // 像素已烘焙旋转到正向：落盘方向固定 1，宽高取旋转后的实际 extent。
+        let encodedMetadata = PhotoMetadata(
+            capturedAt: metadata.capturedAt,
+            timeZone: metadata.timeZone,
+            deviceMake: metadata.deviceMake,
+            deviceModel: metadata.deviceModel,
+            orientation: 1,
+            pixelWidth: cgImage.width,
+            pixelHeight: cgImage.height,
+            synthesizedFrameCount: metadata.synthesizedFrameCount,
+            plannedFrameCount: metadata.plannedFrameCount,
+            frameDuration: metadata.frameDuration,
+            iso: metadata.iso,
+            gainEV: metadata.gainEV,
+            lensIdentifier: metadata.lensIdentifier,
+            appVersion: metadata.appVersion
         )
 
         let data = NSMutableData()
@@ -78,10 +113,10 @@ public final class OutputService: @unchecked Sendable {
 
         let properties: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: AppConfiguration.Output.jpegQuality,
-            kCGImagePropertyExifDictionary: metadataBuilder.exifProperties(for: metadata),
-            kCGImagePropertyTIFFDictionary: metadataBuilder.tiffProperties(for: metadata)
+            kCGImagePropertyExifDictionary: metadataBuilder.exifProperties(for: encodedMetadata),
+            kCGImagePropertyTIFFDictionary: metadataBuilder.tiffProperties(for: encodedMetadata)
         ]
-        let xmp = try metadataBuilder.xmpMetadata(for: metadata)
+        let xmp = try metadataBuilder.xmpMetadata(for: encodedMetadata)
 
         CGImageDestinationAddImageAndMetadata(
             destination,
@@ -107,13 +142,15 @@ public final class OutputService: @unchecked Sendable {
     private func makeCGImage(
         from pixelBuffer: CVPixelBuffer,
         enhancement: EnhancementPlan?,
-        filter: FilterPlan?
+        filter: FilterPlan?,
+        orientation: CGImagePropertyOrientation
     ) throws -> CGImage {
         try renderChain(
             CIImage(cvPixelBuffer: pixelBuffer),
             enhancement: enhancement,
             filter: filter,
-            inputIsLinear: true
+            inputIsLinear: true,
+            orientation: orientation
         )
     }
 
@@ -131,7 +168,8 @@ public final class OutputService: @unchecked Sendable {
         _ input: CIImage,
         enhancement: EnhancementPlan?,
         filter: FilterPlan?,
-        inputIsLinear: Bool
+        inputIsLinear: Bool,
+        orientation: CGImagePropertyOrientation = .up
     ) throws -> CGImage {
         let extent = input.extent
         guard !extent.isEmpty, extent.isInfinite == false else {
@@ -218,15 +256,26 @@ public final class OutputService: @unchecked Sendable {
         let dithered = OrderedDither.apply(to: clamped)
         StageDumper.dump(dithered, name: "04_final", context: context)
 
+        // 烘焙旋转：放在所有空间处理（对齐/磨皮/暗角/锐化）之后、量化编码之前。
+        // 旋转后像素即为正向 `.up`，预览与落盘都不再依赖读取方解释 EXIF 标记；
+        // 旋转只改朝向，不重算亮度/色彩。已有照片链路（inputIsLinear=false）传入 `.up`。
+        let baked: CIImage
+        if orientation == .up {
+            baked = dithered
+        } else {
+            baked = dithered.oriented(forExifOrientation: Int32(orientation.rawValue))
+        }
+        let bakedExtent = baked.extent
+
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let cgImage = context.createCGImage(
-                  dithered,
-                  from: extent,
+                  baked,
+                  from: bakedExtent,
                   format: .RGBA8,
                   colorSpace: colorSpace
               ) else {
             throw NightError.renderFailed(
-                reason: "cgImageCreation extent=\(Int(extent.width))x\(Int(extent.height))"
+                reason: "cgImageCreation extent=\(Int(bakedExtent.width))x\(Int(bakedExtent.height))"
             )
         }
         return cgImage

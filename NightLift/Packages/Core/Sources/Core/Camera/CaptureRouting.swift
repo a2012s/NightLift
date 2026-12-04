@@ -26,10 +26,10 @@ public struct TierResolution: Sendable, Equatable {
 /// 分辨率档位策略。
 public enum ResolutionTierPolicy {
 
-    /// V1 可展示、可选择的档位。48MP 依赖 D-4 决策，V1 不开放。
+    /// V1 可展示、可选择的档位。24MP / 48MP 均不开放（24MP 像素与内存压力过大，
+    /// 48MP 依赖 D-4 决策）；枚举 case 保留给底层 format 选择与降级链使用。
     public static let selectableTiers: [AppConfiguration.ResolutionTier] = [
-        .twelveMP,
-        .twentyFourMP
+        .twelveMP
     ]
 
     /// 从 format 支持列表里过滤出 V1 可选档位。

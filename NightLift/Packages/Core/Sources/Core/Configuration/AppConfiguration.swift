@@ -32,8 +32,8 @@ public enum AppConfiguration {
         }
     }
 
-    /// 默认输出档位（FR-1.4.1：默认 24MP）。
-    public static let defaultResolutionTier: ResolutionTier = .twentyFourMP
+    /// 默认输出档位（FR-1.4.1：V1 默认 12MP；24MP 不再向用户开放）。
+    public static let defaultResolutionTier: ResolutionTier = .twelveMP
 
     /// 默认输出编码（1.4：JPEG 质量 0.9）。见 Output.jpegQuality。
     public static let defaultOutputIsJPEG = true
@@ -225,6 +225,15 @@ public enum AppConfiguration {
         public static let noiseHighFrequencySuppression: Double = 0.28
         /// 等效增益追溯使用的中灰参考值（TR-3.5.23）。
         public static let referenceMidGray: Double = 0.18
+        /// 暗光自动补曝的目标显示域亮度（0..1，TR-3.5.20 补）。
+        /// 平均亮度低于该值时，按差距向中灰回调一档基准增益；用户 EV 仍在此之上叠加微调。
+        public static let autoExposureTargetLuma: Double = 0.40
+        /// 自动补曝 EV 上限：避免把暗部噪声一起抬爆（与手持快门/ISO 上限共同托底）。
+        public static let autoExposureMaxEV: Double = 0.7
+        /// 高光占比达到该阈值时，自动补曝按逆光保护打折，防止亮部炸白。
+        public static let autoExposureHighlightThreshold: Double = 0.10
+        /// 逆光/高亮场景下自动补曝的保留比例（其余让给肩部滚降）。
+        public static let autoExposureHighlightScale: Double = 0.3
 
         // MARK: 影调风格配方（TR-3.5.24 ~ TR-3.5.28）
 

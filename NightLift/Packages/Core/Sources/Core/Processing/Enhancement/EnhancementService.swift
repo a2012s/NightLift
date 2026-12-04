@@ -80,11 +80,19 @@ public struct EnhancementService: Sendable {
             )
         let recipe = StyleRecipe.standard
         let curve = preset.curve
-        let exposureGain = pow(2.0, request.userEV)
+
+        // 基准自动补曝：平均亮度低于目标中灰时按差距回调一档，高光占比高则打折。
+        // 用户 EV 在这个基准之上叠加微调；亮场景 sceneEV 为 0，增益仍只由 userEV 决定。
+        let sceneEV = Self.automaticExposureEV(
+            meanLuma: request.meanLuma,
+            highlightRatio: request.highlightRatio
+        )
+        let totalEV = request.userEV + sceneEV
+        let exposureGain = pow(2.0, totalEV)
 
         let midGray = AppConfiguration.Enhancement.referenceMidGray
         let mappedMid = curve.value(at: min(max(midGray, 0), 1))
-        let effectiveGainEV = request.userEV + log2(max(mappedMid, 1e-4) / midGray)
+        let effectiveGainEV = totalEV + log2(max(mappedMid, 1e-4) / midGray)
 
         return EnhancementPlan(
             preset: preset,
@@ -102,5 +110,22 @@ public struct EnhancementService: Sendable {
             sharpenRadius: recipe.sharpenRadius,
             recipe: recipe
         )
+    }
+
+    /// 暗光自动补曝 EV（TR-3.5.20 补）。
+    ///
+    /// - 平均亮度达到目标中灰：返回 0，不额外提亮。
+    /// - 越暗补得越多，但封顶 `autoExposureMaxEV`，避免暗噪被一同抬高。
+    /// - 高光占比超阈值（逆光/高亮）：补曝按 `autoExposureHighlightScale` 打折，交给肩部滚降。
+    static func automaticExposureEV(meanLuma: Double, highlightRatio: Double) -> Double {
+        let target = AppConfiguration.Enhancement.autoExposureTargetLuma
+        guard meanLuma < target else { return 0 }
+        let luma = max(meanLuma, 1e-4)
+        let deficit = log2(target / luma)
+        var ev = min(max(deficit, 0), AppConfiguration.Enhancement.autoExposureMaxEV)
+        if highlightRatio >= AppConfiguration.Enhancement.autoExposureHighlightThreshold {
+            ev *= AppConfiguration.Enhancement.autoExposureHighlightScale
+        }
+        return ev
     }
 }
